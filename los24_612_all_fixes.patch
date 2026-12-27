@@ -265,14 +265,174 @@
  static unsigned int cpd_residency_us = 3000;
  module_param(cpd_residency_us, uint, 0644);
 
---- a/kernel-6.12/arch/arm64/boot/dts/exynos/exynos9611-m31.dts
-+++ b/kernel-6.12/arch/arm64/boot/dts/exynos/exynos9611-m31.dts
-@@ -115,7 +115,7 @@
- 			compatible = "ramoops";
- 			reg = <0x0 0xf9d10000 0x200000>;
- 			no-map;
--			mem-type = <0>;
-+			mem-type = <1>;
- 			record-size = <0x80000>;
- 			console-size = <0x100000>;
- 			ftrace-size = <0>;
+--- a/kernel-6.12/drivers/base/power/main.c
++++ b/kernel-6.12/drivers/base/power/main.c
+@@ -34,6 +34,8 @@
+ #include <linux/cpufreq.h>
+ #include <linux/devfreq.h>
+ #include <linux/timer.h>
++#include <linux/io.h>
++#include <linux/spinlock.h>
+ #include <linux/wakeup_reason.h>
+ #include <linux/sec_debug_built.h>
+ 
+@@ -477,6 +479,92 @@
+ 		  usecs / USEC_PER_MSEC, usecs % USEC_PER_MSEC);
+ }
+ 
++#define PM_BREAD_PHYS		0xf9d10000UL
++#define PM_BREAD_SIZE		0x80000UL
++#define PM_BREAD_MAX_DATA	0x70000U
++#define PM_BREAD_SIG		0x43474244U
++
++static void __iomem *pm_bread_base;
++static u32 pm_bread_pos;
++static DEFINE_RAW_SPINLOCK(pm_bread_lock);
++
++static void pm_bread_write_locked(const char *s, int len)
++{
++	u32 padded, i;
++
++	if (!pm_bread_base || len <= 0)
++		return;
++	padded = (u32)((len + 3) & ~3);
++	if (pm_bread_pos + padded > PM_BREAD_MAX_DATA)
++		return;
++	for (i = 0; i < padded; i += 4) {
++		u32 w = 0, j;
++
++		for (j = 0; j < 4; j++) {
++			u32 idx = i + j;
++			u8 c = ' ';
++
++			if (idx < (u32)len)
++				c = (u8)s[idx];
++			if (c == '\n' && idx != padded - 1)
++				c = ' ';
++			if (idx == padded - 1 && s[len - 1] == '\n')
++				c = '\n';
++			w |= ((u32)c) << (j * 8);
++		}
++		writel(w, pm_bread_base + 12 + pm_bread_pos);
++		pm_bread_pos += 4;
++	}
++	writel(PM_BREAD_SIG, pm_bread_base + 0);
++	writel(pm_bread_pos, pm_bread_base + 4);
++	writel(pm_bread_pos, pm_bread_base + 8);
++	dsb(sy);
++}
++
++static void pm_bread_reset(void)
++{
++	static const char hdr1[] = "Panic#1 Part1\n";
++	static const char hdr2[] = "=== DPM START ===\n";
++	unsigned long flags;
++
++	if (!pm_bread_base)
++		pm_bread_base = ioremap(PM_BREAD_PHYS, PM_BREAD_SIZE);
++	if (!pm_bread_base)
++		return;
++	raw_spin_lock_irqsave(&pm_bread_lock, flags);
++	pm_bread_pos = 0;
++	writel(PM_BREAD_SIG, pm_bread_base + 0);
++	writel(0, pm_bread_base + 4);
++	writel(0, pm_bread_base + 8);
++	dsb(sy);
++	pm_bread_write_locked(hdr1, (int)sizeof(hdr1) - 1);
++	pm_bread_write_locked(hdr2, (int)sizeof(hdr2) - 1);
++	raw_spin_unlock_irqrestore(&pm_bread_lock, flags);
++}
++
++static void pm_bread_msg(const char *fmt, ...)
++{
++	char buf[160];
++	va_list args;
++	unsigned long flags;
++	int n;
++
++	if (!pm_bread_base)
++		return;
++	va_start(args, fmt);
++	n = vsnprintf(buf, sizeof(buf), fmt, args);
++	va_end(args);
++	if (n <= 0)
++		return;
++	if (n >= (int)sizeof(buf)) {
++		n = (int)sizeof(buf) - 1;
++		buf[n - 1] = '\n';
++	}
++	raw_spin_lock_irqsave(&pm_bread_lock, flags);
++	pm_bread_write_locked(buf, n);
++	raw_spin_unlock_irqrestore(&pm_bread_lock, flags);
++}
++
+ static int dpm_run_callback(pm_callback_t cb, struct device *dev,
+ 			    pm_message_t state, const char *info)
+ {
+@@ -490,7 +578,9 @@
+ 
+ 	pm_dev_dbg(dev, state, info);
+ 	trace_device_pm_callback_start(dev, info, state.event);
++	pm_bread_msg(">%s%s %s %ps\n", info ?: "", pm_verb(state.event), dev_name(dev), cb);
+ 	error = cb(dev);
++	pm_bread_msg("<%s %d\n", dev_name(dev), error);
+ 	trace_device_pm_callback_end(dev, error);
+ 	suspend_report_result(dev, cb, error);
+ 
+@@ -1113,7 +1203,9 @@
+ 
+ 	if (callback) {
+ 		pm_dev_dbg(dev, state, info);
++		pm_bread_msg(">comp %s %ps\n", dev_name(dev), callback);
+ 		callback(dev);
++		pm_bread_msg("<comp %s\n", dev_name(dev));
+ 	}
+ 
+ 	device_unlock(dev);
+@@ -1176,6 +1268,7 @@
+ {
+ 	dpm_resume(state);
+ 	dpm_complete(state);
++	pm_bread_msg("=== DPM RES_END ===\n");
+ }
+ EXPORT_SYMBOL_GPL(dpm_resume_end);
+ 
+@@ -1554,6 +1647,7 @@
+ 		dpm_resume_early(resume_event(state));
+ 
+ out:
++	pm_bread_msg("=== DPM SUSP_END err=%d ===\n", error);
+ 	dpm_show_time(starttime, state, error, "end");
+ 	return error;
+ }
+@@ -1576,7 +1670,9 @@
+ 	calltime = initcall_debug_start(dev, cb);
+ 
+ 	trace_device_pm_callback_start(dev, info, state.event);
++	pm_bread_msg(">leg %s%s %ps\n", info ?: "", dev_name(dev), cb);
+ 	error = cb(dev, state);
++	pm_bread_msg("<leg %s %d\n", dev_name(dev), error);
+ 	trace_device_pm_callback_end(dev, error);
+ 	suspend_report_result(dev, cb, error);
+ 
+@@ -1850,8 +1946,11 @@
+ 	if (!callback && dev->driver && dev->driver->pm)
+ 		callback = dev->driver->pm->prepare;
+ 
+-	if (callback)
++	if (callback) {
++		pm_bread_msg(">prep %s %ps\n", dev_name(dev), callback);
+ 		ret = callback(dev);
++		pm_bread_msg("<prep %s %d\n", dev_name(dev), ret);
++	}
+ 
+ unlock:
+ 	device_unlock(dev);
+@@ -1958,6 +2057,7 @@
+ 	ktime_t starttime = ktime_get();
+ 	int error;
+ 
++	pm_bread_reset();
+ 	error = dpm_prepare(state);
+ 	if (error)
+ 		dpm_save_failed_step(SUSPEND_PREPARE);
