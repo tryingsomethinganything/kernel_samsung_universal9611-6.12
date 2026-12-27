@@ -1,0 +1,63 @@
+name: Build M31 6.12 Kernel
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: release
+          fetch-depth: 1
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            bc bison build-essential cpio device-tree-compiler dwarves \
+            erofs-utils flex kmod libelf-dev libncurses-dev libssl-dev \
+            lz4 python3 rsync xz-utils zstd
+
+      - name: Download AOSP clang-r536225
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang-r536225"
+          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r536225.tar.gz" \
+            | tar -xz -C "$RUNNER_TEMP/clang-r536225"
+          "$RUNNER_TEMP/clang-r536225/bin/clang" --version
+
+      - name: Apply M31 6.12 fixes patch
+        run: |
+          if [ -f los24_612_all_fixes.patch ]; then
+            git apply --check los24_612_all_fixes.patch
+            git apply los24_612_all_fixes.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_all_fixes.patch not found in repo root"
+            exit 1
+          fi
+
+      - name: Build M31 kernel (AnyKernel3 zip)
+        working-directory: kernel-6.12
+        run: |
+          python3 build_kernel.py --target m31 --toolchain "$RUNNER_TEMP/clang-r536225" --out "$RUNNER_TEMP/out-m31"
+
+      - name: Upload AnyKernel3 zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: m31-6.12-fixed-kernel
+          path: |
+            ${{ runner.temp }}/out-m31/Everline-X-m31-*.zip
+            ${{ runner.temp }}/out-m31/vendor_dlkm.img
+            ${{ runner.temp }}/out-m31/arch/arm64/boot/Image
+          if-no-files-found: error
+          retention-days: 14
