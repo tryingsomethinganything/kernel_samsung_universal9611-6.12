@@ -9,26 +9,6 @@
  CONFIG_KEYBOARD_GPIO=y
  CONFIG_INPUT_TOUCHSCREEN=y
  CONFIG_TOUCHSCREEN_MELFAS_MSS100=m
---- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
-+++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
-@@ -46,7 +46,7 @@
- static void __iomem *pmu_base;
- static bool early_wakeup;
- static bool deep_registered;
--static bool enable_deep;
-+static bool enable_deep = true;
- static unsigned long sleep_count;
- static unsigned long early_wakeup_count;
- 
-@@ -343,7 +343,7 @@
- };
- 
- module_param_cb(enable_deep, &enable_deep_ops, &enable_deep, 0644);
--MODULE_PARM_DESC(enable_deep, "Enable [deep] (SYS_SLEEP) suspend ops (default N)");
-+MODULE_PARM_DESC(enable_deep, "Enable [deep] (SYS_SLEEP) suspend ops (default Y)");
- module_param(sleep_count, ulong, 0444);
- module_param(early_wakeup_count, ulong, 0444);
- 
 --- a/kernel-6.12/drivers/power/supply/sm5713_muic.c
 +++ b/kernel-6.12/drivers/power/supply/sm5713_muic.c
 @@ -264,7 +264,7 @@
@@ -161,3 +141,44 @@
  			enable_irq(ts->client->irq);
  	}
  	complete_all(&ts->resume_done);
+--- a/kernel-6.12/drivers/phy/samsung/phy-exynos5-usbdrd.c
++++ b/kernel-6.12/drivers/phy/samsung/phy-exynos5-usbdrd.c
+@@ -1047,10 +1047,16 @@
+ 	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
+ 	u32 utmi, hsp;
+ 
++	int ret;
++
+ 	if (!of_device_is_compatible(phy_drd->dev->of_node,
+ 				     "samsung,exynos9610-usbdrd-phy"))
+ 		return 0;
+ 
++	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
++	if (ret)
++		return ret;
++
+ 	utmi = readl(phy_drd->reg_phy + EXYNOS850_DRD_UTMI);
+ 	hsp = readl(phy_drd->reg_phy + EXYNOS850_DRD_HSP);
+ 
+@@ -1067,11 +1073,13 @@
+ 		hsp |= HSP_VBUSVLDEXT | HSP_VBUSVLDEXTSEL;
+ 		break;
+ 	default:
++		clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+ 		return 0;
+ 	}
+ 
+ 	writel(utmi, phy_drd->reg_phy + EXYNOS850_DRD_UTMI);
+ 	writel(hsp, phy_drd->reg_phy + EXYNOS850_DRD_HSP);
++	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+ 	return 0;
+ }
+ 
+@@ -1283,6 +1291,7 @@
+ 	.exit		= exynos850_usbdrd_phy_exit,
+ 	.power_on	= exynos5_usbdrd_phy_power_on,
+ 	.power_off	= exynos5_usbdrd_phy_power_off,
++	.set_mode	= exynos5_usbdrd_phy_set_mode,
+ 	.owner		= THIS_MODULE,
+ };
+ 
