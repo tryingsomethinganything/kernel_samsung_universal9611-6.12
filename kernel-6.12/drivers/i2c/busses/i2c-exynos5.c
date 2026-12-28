@@ -331,7 +331,8 @@ static int exynos5_i2c_set_timing(struct exynos5_i2c *i2c, bool hs_timings)
 				hs_timings ? "HS" : "FS", clkin, i2c->op_clock);
 			return -EINVAL;
 		}
-		div = ((clkin / (16 * i2c->op_clock)) - 1);
+		/* Round up divider so actual SCL never exceeds op_clock */
+		div = DIV_ROUND_UP(clkin, 16 * i2c->op_clock) - 1;
 		if (div > 0xff)
 			div = 0xff;
 		i2c_timing_s3 = (readl(reg) & ~0x00ff0000) | (div << 16);
@@ -1039,11 +1040,13 @@ static int exynos5_i2c_resume_noirq(struct device *dev)
 	if (i2c->variant && i2c->variant->usi_v2)
 		writel(0, i2c->regs + HSI2C_USI_CON);
 
+	exynos5_i2c_clr_pend_irq(i2c);
+
 	ret = exynos5_hsi2c_clock_setup(i2c);
 	if (ret)
 		goto err_clk;
 
-	exynos5_i2c_init(i2c);
+	exynos5_i2c_reset(i2c);
 	clk_disable(i2c->clk);
 	clk_disable(i2c->pclk);
 	i2c_mark_adapter_resumed(&i2c->adap);

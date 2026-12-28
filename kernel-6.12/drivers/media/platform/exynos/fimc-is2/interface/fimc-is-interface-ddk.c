@@ -210,7 +210,7 @@ flush_config_frame:
 	return ret;
 }
 
-static void fimc_is_lib_io_callback(void *this, enum lib_cb_event_type event_id,
+void fimc_is_lib_io_callback(void *this, enum lib_cb_event_type event_id,
 	u32 instance_id)
 {
 	struct fimc_is_hardware *hardware;
@@ -324,7 +324,7 @@ p_err:
 	return;
 };
 
-static void fimc_is_lib_camera_callback(void *this, enum lib_cb_event_type event_id,
+void fimc_is_lib_camera_callback(void *this, enum lib_cb_event_type event_id,
 	u32 instance_id, void *data)
 {
 	struct fimc_is_hardware *hardware;
@@ -484,8 +484,8 @@ static void fimc_is_lib_camera_callback(void *this, enum lib_cb_event_type event
 };
 
 struct lib_callback_func fimc_is_lib_cb_func = {
-	.camera_callback	= fimc_is_lib_camera_callback,
-	.io_callback		= fimc_is_lib_io_callback,
+	.camera_callback	= FIMC_SCS_CB(fimc_is_lib_camera_callback),
+	.io_callback		= FIMC_SCS_CB(fimc_is_lib_io_callback),
 };
 
 __nocfi int fimc_is_lib_isp_chain_create(struct fimc_is_hw_ip *hw_ip,

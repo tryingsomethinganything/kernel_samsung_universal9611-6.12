@@ -461,6 +461,7 @@ static int dwc3_usb_role_switch_set(struct usb_role_switch *sw,
 			mode = DWC3_GCTL_PRTCAP_HOST;
 		else
 			mode = DWC3_GCTL_PRTCAP_DEVICE;
+		dwc3_gadget_role_disconnect(dwc);
 		break;
 	}
 

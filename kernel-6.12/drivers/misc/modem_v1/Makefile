@@ -16,8 +16,7 @@ sec_modem_v1-$(CONFIG_LINK_DEVICE_SHMEM) += link_device_shmem.o \
 				   link_device_memory_snapshot.o \
 				   link_device_memory_flow_control.o \
 				   link_device_memory_debug.o \
-				   link_device_memory_sbd.o \
-				   modem_notifier.o
+				   link_device_memory_sbd.o
 
 sec_modem_v1-$(CONFIG_UMTS_MODEM_SS310AP) += modem_ctrl_ss310ap.o modem_pmu_cp.o
 

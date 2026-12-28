@@ -25,6 +25,7 @@
 #define SM5713_MUIC_VBUS_VOLTAGE2	0x0d
 #define SM5713_MUIC_AFC_CNTL2		0x31
 #define SM5713_MUIC_ADC			0x51
+#define SM5713_MUIC_CFG1		0x68
 
 #define SM5713_MUIC_INT2_AFC_TA_ATTACHED	BIT(0)
 #define SM5713_MUIC_INT2_AFC_ACCEPTED		BIT(1)
@@ -44,6 +45,8 @@
 #define SM5713_MUIC_DT2_OTG		BIT(4)
 
 #define SM5713_MUIC_CNTL_MANUAL		BIT(2)
+#define SM5713_MUIC_CFG1_MAN_SW		BIT(2)
+#define SM5713_MUIC_CNTL_USB_PATH	BIT(4)
 #define SM5713_MUIC_SW_OPEN		0x0
 #define SM5713_MUIC_SW_USB		0x9
 
@@ -263,8 +266,12 @@ static void sm5713_muic_poll(struct work_struct *work)
 							 SM5713_MUIC_SW_OPEN);
 				regmap_update_bits(muic->regmap,
 						   SM5713_MUIC_CNTL,
-						   SM5713_MUIC_CNTL_MANUAL,
-						   otg ? SM5713_MUIC_CNTL_MANUAL : 0);
+						   SM5713_MUIC_CNTL_MANUAL | SM5713_MUIC_CNTL_USB_PATH,
+						   SM5713_MUIC_CNTL_MANUAL | (otg ? SM5713_MUIC_CNTL_USB_PATH : 0));
+				regmap_update_bits(muic->regmap,
+						   SM5713_MUIC_CFG1,
+						   SM5713_MUIC_CFG1_MAN_SW,
+						   otg ? SM5713_MUIC_CFG1_MAN_SW : 0);
 			}
 		}
 
@@ -322,8 +329,12 @@ static int sm5713_muic_set_otg(struct sm5713_muic *muic, bool on)
 				 on ? SM5713_MUIC_SW_USB : SM5713_MUIC_SW_OPEN);
 	if (!ret)
 		ret = regmap_update_bits(muic->regmap, SM5713_MUIC_CNTL,
-					 SM5713_MUIC_CNTL_MANUAL,
-					 on ? 0 : SM5713_MUIC_CNTL_MANUAL);
+					 SM5713_MUIC_CNTL_MANUAL | SM5713_MUIC_CNTL_USB_PATH,
+					 SM5713_MUIC_CNTL_MANUAL | (on ? SM5713_MUIC_CNTL_USB_PATH : 0));
+	if (!ret)
+		ret = regmap_update_bits(muic->regmap, SM5713_MUIC_CFG1,
+					 SM5713_MUIC_CFG1_MAN_SW,
+					 on ? SM5713_MUIC_CFG1_MAN_SW : 0);
 
 	mutex_unlock(&muic->lock);
 
@@ -464,7 +475,7 @@ static const struct power_supply_desc sm5713_muic_desc = {
 static const struct regmap_config sm5713_muic_regmap_config = {
 	.reg_bits	= 8,
 	.val_bits	= 8,
-	.max_register	= SM5713_MUIC_ADC,
+	.max_register	= SM5713_MUIC_CFG1,
 };
 
 static int sm5713_muic_probe(struct i2c_client *client)

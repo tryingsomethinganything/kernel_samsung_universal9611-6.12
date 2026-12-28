@@ -281,6 +281,8 @@ int fimc_is_lib_vra_reset_recovery(struct fimc_is_lib_vra *lib_vra, u32 instance
 #define lib_vra_check_size(desc, param, fcount)
 #endif
 
+#include "fimc-is-scs.h"
+
 #ifdef ENABLE_FPSIMD_FOR_USER
 #define CALL_VRAOP(lib, op, args...)					\
 	({								\
@@ -288,13 +290,13 @@ int fimc_is_lib_vra_reset_recovery(struct fimc_is_lib_vra *lib_vra, u32 instance
 									\
 		fpsimd_get();						\
 		ret_call_libop = ((lib)->itf_func.op ?			\
-				(lib)->itf_func.op(args) : -EINVAL);	\
+				(int)FIMC_SCS_CALL((lib)->itf_func.op, args) : -EINVAL);	\
 		fpsimd_put();						\
 									\
 	ret_call_libop;})
 #else
 #define CALL_VRAOP(lib, op, args...)					\
-	((lib)->itf_func.op ? (lib)->itf_func.op(args) : -EINVAL)
+	((lib)->itf_func.op ? (int)FIMC_SCS_CALL((lib)->itf_func.op, args) : -EINVAL)
 #endif
 
 #endif

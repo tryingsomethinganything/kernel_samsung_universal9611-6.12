@@ -17,11 +17,14 @@
 #include <linux/kernel.h>
 #include <linux/cpu.h>
 #include <linux/gfp.h>
+#include <linux/module.h>
 #include <linux/spinlock.h>
 #include <crypto/sha1.h>
 #include <crypto/sha2.h>
 
 #include "sysdep.h"
+
+MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 
 int sysdep_idr_alloc(struct idr *idr, void *mem)
 {

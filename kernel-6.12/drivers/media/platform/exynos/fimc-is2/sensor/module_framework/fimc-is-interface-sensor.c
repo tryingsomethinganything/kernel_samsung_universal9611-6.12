@@ -17,6 +17,7 @@
 #include "fimc-is-control-sensor.h"
 #include "fimc-is-device-sensor-peri.h"
 #include "fimc-is-interface-sensor.h"
+#include "../../interface/fimc-is-scs.h"
 #if defined(CONFIG_CAMERA_PAFSTAT)
 #include "pafstat/fimc-is-hw-pafstat.h"
 #endif
@@ -3709,161 +3710,161 @@ int init_sensor_interface(struct fimc_is_sensor_interface *itf)
 	itf->diff_bet_sen_isp = itf->otf_flag_3aa ? DIFF_OTF_DELAY : DIFF_M2M_DELAY;
 
 	/* struct fimc_is_cis_interface_ops */
-	itf->cis_itf_ops.request_reset_interface = request_reset_interface;
-	itf->cis_itf_ops.get_calibrated_size = get_calibrated_size;
-	itf->cis_itf_ops.get_bayer_order = get_bayer_order;
-	itf->cis_itf_ops.get_min_exposure_time = get_min_exposure_time;
-	itf->cis_itf_ops.get_max_exposure_time = get_max_exposure_time;
-	itf->cis_itf_ops.get_min_analog_gain = get_min_analog_gain;
-	itf->cis_itf_ops.get_max_analog_gain = get_max_analog_gain;
-	itf->cis_itf_ops.get_min_digital_gain = get_min_digital_gain;
-	itf->cis_itf_ops.get_max_digital_gain = get_max_digital_gain;
+	itf->cis_itf_ops.request_reset_interface = FIMC_SCS_CB(request_reset_interface);
+	itf->cis_itf_ops.get_calibrated_size = FIMC_SCS_CB(get_calibrated_size);
+	itf->cis_itf_ops.get_bayer_order = FIMC_SCS_CB(get_bayer_order);
+	itf->cis_itf_ops.get_min_exposure_time = FIMC_SCS_CB(get_min_exposure_time);
+	itf->cis_itf_ops.get_max_exposure_time = FIMC_SCS_CB(get_max_exposure_time);
+	itf->cis_itf_ops.get_min_analog_gain = FIMC_SCS_CB(get_min_analog_gain);
+	itf->cis_itf_ops.get_max_analog_gain = FIMC_SCS_CB(get_max_analog_gain);
+	itf->cis_itf_ops.get_min_digital_gain = FIMC_SCS_CB(get_min_digital_gain);
+	itf->cis_itf_ops.get_max_digital_gain = FIMC_SCS_CB(get_max_digital_gain);
 
-	itf->cis_itf_ops.get_vsync_count = get_vsync_count;
-	itf->cis_itf_ops.get_vblank_count = get_vblank_count;
-	itf->cis_itf_ops.is_vvalid_period = is_vvalid_period;
+	itf->cis_itf_ops.get_vsync_count = FIMC_SCS_CB(get_vsync_count);
+	itf->cis_itf_ops.get_vblank_count = FIMC_SCS_CB(get_vblank_count);
+	itf->cis_itf_ops.is_vvalid_period = FIMC_SCS_CB(is_vvalid_period);
 
-	itf->cis_itf_ops.request_exposure = request_exposure;
-	itf->cis_itf_ops.adjust_exposure = adjust_exposure;
+	itf->cis_itf_ops.request_exposure = FIMC_SCS_CB(request_exposure);
+	itf->cis_itf_ops.adjust_exposure = FIMC_SCS_CB(adjust_exposure);
 
-	itf->cis_itf_ops.get_next_frame_timing = get_next_frame_timing;
-	itf->cis_itf_ops.get_frame_timing = get_frame_timing;
+	itf->cis_itf_ops.get_next_frame_timing = FIMC_SCS_CB(get_next_frame_timing);
+	itf->cis_itf_ops.get_frame_timing = FIMC_SCS_CB(get_frame_timing);
 
-	itf->cis_itf_ops.request_analog_gain = request_analog_gain;
-	itf->cis_itf_ops.request_gain = request_gain;
+	itf->cis_itf_ops.request_analog_gain = FIMC_SCS_CB(request_analog_gain);
+	itf->cis_itf_ops.request_gain = FIMC_SCS_CB(request_gain);
 
-	itf->cis_itf_ops.adjust_analog_gain = adjust_analog_gain;
-	itf->cis_itf_ops.get_next_analog_gain = get_next_analog_gain;
-	itf->cis_itf_ops.get_analog_gain = get_analog_gain;
+	itf->cis_itf_ops.adjust_analog_gain = FIMC_SCS_CB(adjust_analog_gain);
+	itf->cis_itf_ops.get_next_analog_gain = FIMC_SCS_CB(get_next_analog_gain);
+	itf->cis_itf_ops.get_analog_gain = FIMC_SCS_CB(get_analog_gain);
 
-	itf->cis_itf_ops.get_next_digital_gain = get_next_digital_gain;
-	itf->cis_itf_ops.get_digital_gain = get_digital_gain;
+	itf->cis_itf_ops.get_next_digital_gain = FIMC_SCS_CB(get_next_digital_gain);
+	itf->cis_itf_ops.get_digital_gain = FIMC_SCS_CB(get_digital_gain);
 
-	itf->cis_itf_ops.is_actuator_available = is_actuator_available;
-	itf->cis_itf_ops.is_flash_available = is_flash_available;
-	itf->cis_itf_ops.is_companion_available = is_companion_available;
-	itf->cis_itf_ops.is_ois_available = is_ois_available;
-	itf->cis_itf_ops.is_aperture_available = is_aperture_available;
+	itf->cis_itf_ops.is_actuator_available = FIMC_SCS_CB(is_actuator_available);
+	itf->cis_itf_ops.is_flash_available = FIMC_SCS_CB(is_flash_available);
+	itf->cis_itf_ops.is_companion_available = FIMC_SCS_CB(is_companion_available);
+	itf->cis_itf_ops.is_ois_available = FIMC_SCS_CB(is_ois_available);
+	itf->cis_itf_ops.is_aperture_available = FIMC_SCS_CB(is_aperture_available);
 
-	itf->cis_itf_ops.get_sensor_frame_timing = get_sensor_frame_timing;
-	itf->cis_itf_ops.get_sensor_cur_size = get_sensor_cur_size;
-	itf->cis_itf_ops.get_sensor_max_fps = get_sensor_max_fps;
-	itf->cis_itf_ops.get_sensor_cur_fps = get_sensor_cur_fps;
-	itf->cis_itf_ops.get_hdr_ratio_ctl_by_again = get_hdr_ratio_ctl_by_again;
-	itf->cis_itf_ops.get_sensor_use_dgain = get_sensor_use_dgain;
-	itf->cis_itf_ops.get_sensor_initial_aperture = get_sensor_initial_aperture;
-	itf->cis_itf_ops.set_alg_reset_flag = set_alg_reset_flag;
-	itf->cis_ext_itf_ops.get_sensor_hdr_stat = get_sensor_hdr_stat;
-	itf->cis_ext_itf_ops.set_3a_alg_res_to_sens = set_3a_alg_res_to_sens;
+	itf->cis_itf_ops.get_sensor_frame_timing = FIMC_SCS_CB(get_sensor_frame_timing);
+	itf->cis_itf_ops.get_sensor_cur_size = FIMC_SCS_CB(get_sensor_cur_size);
+	itf->cis_itf_ops.get_sensor_max_fps = FIMC_SCS_CB(get_sensor_max_fps);
+	itf->cis_itf_ops.get_sensor_cur_fps = FIMC_SCS_CB(get_sensor_cur_fps);
+	itf->cis_itf_ops.get_hdr_ratio_ctl_by_again = FIMC_SCS_CB(get_hdr_ratio_ctl_by_again);
+	itf->cis_itf_ops.get_sensor_use_dgain = FIMC_SCS_CB(get_sensor_use_dgain);
+	itf->cis_itf_ops.get_sensor_initial_aperture = FIMC_SCS_CB(get_sensor_initial_aperture);
+	itf->cis_itf_ops.set_alg_reset_flag = FIMC_SCS_CB(set_alg_reset_flag);
+	itf->cis_ext_itf_ops.get_sensor_hdr_stat = FIMC_SCS_CB(get_sensor_hdr_stat);
+	itf->cis_ext_itf_ops.set_3a_alg_res_to_sens = FIMC_SCS_CB(set_3a_alg_res_to_sens);
 
-	itf->cis_itf_ops.set_initial_exposure_of_setfile = set_initial_exposure_of_setfile;
+	itf->cis_itf_ops.set_initial_exposure_of_setfile = FIMC_SCS_CB(set_initial_exposure_of_setfile);
 
 #ifdef USE_NEW_PER_FRAME_CONTROL
-	itf->cis_itf_ops.reserved0 = reserved0;
-	itf->cis_itf_ops.set_num_of_frame_per_one_3aa = set_num_of_frame_per_one_3aa;
-	itf->cis_itf_ops.reserved1 = reserved1;
+	itf->cis_itf_ops.reserved0 = FIMC_SCS_CB(reserved0);
+	itf->cis_itf_ops.set_num_of_frame_per_one_3aa = FIMC_SCS_CB(set_num_of_frame_per_one_3aa);
+	itf->cis_itf_ops.reserved1 = FIMC_SCS_CB(reserved1);
 #else
 	itf->cis_itf_ops.set_video_mode_of_setfile = set_video_mode_of_setfile;
-	itf->cis_itf_ops.get_num_of_frame_per_one_3aa = get_num_of_frame_per_one_3aa;
+	itf->cis_itf_ops.get_num_of_frame_per_one_3aa = FIMC_SCS_CB(get_num_of_frame_per_one_3aa);
 	itf->cis_itf_ops.get_offset_from_cur_result = get_offset_from_cur_result;
 #endif
 
-	itf->cis_itf_ops.set_cur_uctl_list = set_cur_uctl_list;
+	itf->cis_itf_ops.set_cur_uctl_list = FIMC_SCS_CB(set_cur_uctl_list);
 
 	/* TODO: What is diff with apply_frame_settings at event_ops */
-	itf->cis_itf_ops.apply_sensor_setting = apply_sensor_setting;
+	itf->cis_itf_ops.apply_sensor_setting = FIMC_SCS_CB(apply_sensor_setting);
 
 	/* reset exposure and gain for flash */
-	itf->cis_itf_ops.request_reset_expo_gain = request_reset_expo_gain;
+	itf->cis_itf_ops.request_reset_expo_gain = FIMC_SCS_CB(request_reset_expo_gain);
 
-	itf->cis_itf_ops.set_sensor_info_mode_change = set_sensor_info_mode_change;
-	itf->cis_itf_ops.update_sensor_dynamic_meta = update_sensor_dynamic_meta;
-	itf->cis_itf_ops.copy_sensor_ctl = copy_sensor_ctl;
-	itf->cis_itf_ops.get_module_id = get_module_id;
-	itf->cis_itf_ops.get_module_position = get_module_position;
-	itf->cis_itf_ops.set_sensor_3a_mode = set_sensor_3a_mode;
-	itf->cis_itf_ops.get_initial_exposure_gain_of_sensor = get_initial_exposure_gain_of_sensor;
-	itf->cis_ext_itf_ops.change_cis_mode = change_cis_mode;
+	itf->cis_itf_ops.set_sensor_info_mode_change = FIMC_SCS_CB(set_sensor_info_mode_change);
+	itf->cis_itf_ops.update_sensor_dynamic_meta = FIMC_SCS_CB(update_sensor_dynamic_meta);
+	itf->cis_itf_ops.copy_sensor_ctl = FIMC_SCS_CB(copy_sensor_ctl);
+	itf->cis_itf_ops.get_module_id = FIMC_SCS_CB(get_module_id);
+	itf->cis_itf_ops.get_module_position = FIMC_SCS_CB(get_module_position);
+	itf->cis_itf_ops.set_sensor_3a_mode = FIMC_SCS_CB(set_sensor_3a_mode);
+	itf->cis_itf_ops.get_initial_exposure_gain_of_sensor = FIMC_SCS_CB(get_initial_exposure_gain_of_sensor);
+	itf->cis_ext_itf_ops.change_cis_mode = FIMC_SCS_CB(change_cis_mode);
 
 	/* struct fimc_is_cis_event_ops */
-	itf->cis_evt_ops.start_of_frame = start_of_frame;
-	itf->cis_evt_ops.end_of_frame = end_of_frame;
-	itf->cis_evt_ops.apply_frame_settings = apply_frame_settings;
+	itf->cis_evt_ops.start_of_frame = FIMC_SCS_CB(start_of_frame);
+	itf->cis_evt_ops.end_of_frame = FIMC_SCS_CB(end_of_frame);
+	itf->cis_evt_ops.apply_frame_settings = FIMC_SCS_CB(apply_frame_settings);
 
 	/* Actuator interface */
 	itf->actuator_itf.soft_landing_table.enable = false;
 	itf->actuator_itf.position_table.enable = false;
 	itf->actuator_itf.initialized = false;
 
-	itf->actuator_itf_ops.set_actuator_position_table = set_actuator_position_table;
-	itf->actuator_itf_ops.set_soft_landing_config = set_soft_landing_config;
-	itf->actuator_itf_ops.set_position = set_position;
-	itf->actuator_itf_ops.get_cur_frame_position = get_cur_frame_position;
-	itf->actuator_itf_ops.get_applied_actual_position = get_applied_actual_position;
-	itf->actuator_itf_ops.get_prev_frame_position = get_prev_frame_position;
-	itf->actuator_itf_ops.set_af_window_position = set_af_window_position; /* AF window value for M2M AF */
-	itf->actuator_itf_ops.get_status = get_status;
+	itf->actuator_itf_ops.set_actuator_position_table = FIMC_SCS_CB(set_actuator_position_table);
+	itf->actuator_itf_ops.set_soft_landing_config = FIMC_SCS_CB(set_soft_landing_config);
+	itf->actuator_itf_ops.set_position = FIMC_SCS_CB(set_position);
+	itf->actuator_itf_ops.get_cur_frame_position = FIMC_SCS_CB(get_cur_frame_position);
+	itf->actuator_itf_ops.get_applied_actual_position = FIMC_SCS_CB(get_applied_actual_position);
+	itf->actuator_itf_ops.get_prev_frame_position = FIMC_SCS_CB(get_prev_frame_position);
+	itf->actuator_itf_ops.set_af_window_position = FIMC_SCS_CB(set_af_window_position); /* AF window value for M2M AF */
+	itf->actuator_itf_ops.get_status = FIMC_SCS_CB(get_status);
 
 	/* Flash interface */
-	itf->flash_itf_ops.request_flash = request_flash;
-	itf->flash_itf_ops.request_flash_expo_gain = request_flash_expo_gain;
-	itf->flash_itf_ops.update_flash_dynamic_meta = update_flash_dynamic_meta;
+	itf->flash_itf_ops.request_flash = FIMC_SCS_CB(request_flash);
+	itf->flash_itf_ops.request_flash_expo_gain = FIMC_SCS_CB(request_flash_expo_gain);
+	itf->flash_itf_ops.update_flash_dynamic_meta = FIMC_SCS_CB(update_flash_dynamic_meta);
 
 	/* Aperture interface */
-	itf->aperture_itf_ops.set_aperture_value = set_aperture_value;
-	itf->aperture_itf_ops.get_aperture_value = get_aperture_value;
+	itf->aperture_itf_ops.set_aperture_value = FIMC_SCS_CB(set_aperture_value);
+	itf->aperture_itf_ops.get_aperture_value = FIMC_SCS_CB(get_aperture_value);
 
-	itf->paf_itf_ops.set_paf_param = set_paf_param;
-	itf->paf_itf_ops.get_paf_ready = get_paf_ready;
-	itf->paf_itf_ops.reserved[0] = paf_reserved;
-	itf->paf_itf_ops.reserved[1] = paf_reserved;
-	itf->paf_itf_ops.reserved[2] = paf_reserved;
-	itf->paf_itf_ops.reserved[3] = paf_reserved;
+	itf->paf_itf_ops.set_paf_param = FIMC_SCS_CB(set_paf_param);
+	itf->paf_itf_ops.get_paf_ready = FIMC_SCS_CB(get_paf_ready);
+	itf->paf_itf_ops.reserved[0] = FIMC_SCS_CB(paf_reserved);
+	itf->paf_itf_ops.reserved[1] = FIMC_SCS_CB(paf_reserved);
+	itf->paf_itf_ops.reserved[2] = FIMC_SCS_CB(paf_reserved);
+	itf->paf_itf_ops.reserved[3] = FIMC_SCS_CB(paf_reserved);
 
 	/* MIPI-CSI interface */
-	itf->csi_itf_ops.get_vc_dma_buf = get_vc_dma_buf;
-	itf->csi_itf_ops.put_vc_dma_buf = put_vc_dma_buf;
-	itf->csi_itf_ops.get_vc_dma_buf_info = get_vc_dma_buf_info;
-	itf->csi_itf_ops.get_vc_dma_buf_max_size = get_vc_dma_buf_max_size;
+	itf->csi_itf_ops.get_vc_dma_buf = FIMC_SCS_CB(get_vc_dma_buf);
+	itf->csi_itf_ops.put_vc_dma_buf = FIMC_SCS_CB(put_vc_dma_buf);
+	itf->csi_itf_ops.get_vc_dma_buf_info = FIMC_SCS_CB(get_vc_dma_buf_info);
+	itf->csi_itf_ops.get_vc_dma_buf_max_size = FIMC_SCS_CB(get_vc_dma_buf_max_size);
 #ifdef CAMERA_REAR2_SENSOR_SHIFT_CROP
 	itf->csi_itf_ops.get_sensor_shifted_num = get_sensor_shifted_num;
 #endif
-	itf->csi_itf_ops.register_vc_dma_notifier = register_vc_dma_notifier;
-	itf->csi_itf_ops.unregister_vc_dma_notifier = unregister_vc_dma_notifier;
-	itf->csi_itf_ops.reserved[0] = csi_reserved;
+	itf->csi_itf_ops.register_vc_dma_notifier = FIMC_SCS_CB(register_vc_dma_notifier);
+	itf->csi_itf_ops.unregister_vc_dma_notifier = FIMC_SCS_CB(unregister_vc_dma_notifier);
+	itf->csi_itf_ops.reserved[0] = FIMC_SCS_CB(csi_reserved);
 #ifndef CAMERA_REAR2_SENSOR_SHIFT_CROP
-	itf->csi_itf_ops.reserved[1] = csi_reserved;
+	itf->csi_itf_ops.reserved[1] = FIMC_SCS_CB(csi_reserved);
 #endif
 
 	/* CIS ext2 interface */
 	/* Long Term Exposure mode(LTE mode) interface */
-	itf->cis_ext2_itf_ops.set_long_term_expo_mode = set_long_term_expo_mode;
-	itf->cis_ext2_itf_ops.set_low_noise_mode = set_low_noise_mode;
-	itf->cis_ext2_itf_ops.get_sensor_max_dynamic_fps = get_sensor_max_dynamic_fps;
-	itf->cis_ext2_itf_ops.get_static_mem = get_static_mem;
-	itf->cis_ext2_itf_ops.get_delayed_preflash_time = get_delayed_preflash_time;
-	itf->cis_ext_itf_ops.set_adjust_sync = set_adjust_sync;
-	itf->cis_ext_itf_ops.request_frame_length_line = request_frame_length_line;
-	itf->cis_ext_itf_ops.request_sensitivity = request_sensitivity;
-	itf->cis_ext_itf_ops.get_sensor_flag = get_sensor_flag;
-	itf->cis_ext_itf_ops.set_sensor_stat_control_mode_change = set_sensor_stat_control_mode_change;
-	itf->cis_ext_itf_ops.set_sensor_roi_control = set_sensor_roi_control;
-	itf->cis_ext_itf_ops.set_sensor_stat_control_per_frame = set_sensor_stat_control_per_frame;
+	itf->cis_ext2_itf_ops.set_long_term_expo_mode = FIMC_SCS_CB(set_long_term_expo_mode);
+	itf->cis_ext2_itf_ops.set_low_noise_mode = FIMC_SCS_CB(set_low_noise_mode);
+	itf->cis_ext2_itf_ops.get_sensor_max_dynamic_fps = FIMC_SCS_CB(get_sensor_max_dynamic_fps);
+	itf->cis_ext2_itf_ops.get_static_mem = FIMC_SCS_CB(get_static_mem);
+	itf->cis_ext2_itf_ops.get_delayed_preflash_time = FIMC_SCS_CB(get_delayed_preflash_time);
+	itf->cis_ext_itf_ops.set_adjust_sync = FIMC_SCS_CB(set_adjust_sync);
+	itf->cis_ext_itf_ops.request_frame_length_line = FIMC_SCS_CB(request_frame_length_line);
+	itf->cis_ext_itf_ops.request_sensitivity = FIMC_SCS_CB(request_sensitivity);
+	itf->cis_ext_itf_ops.get_sensor_flag = FIMC_SCS_CB(get_sensor_flag);
+	itf->cis_ext_itf_ops.set_sensor_stat_control_mode_change = FIMC_SCS_CB(set_sensor_stat_control_mode_change);
+	itf->cis_ext_itf_ops.set_sensor_roi_control = FIMC_SCS_CB(set_sensor_roi_control);
+	itf->cis_ext_itf_ops.set_sensor_stat_control_per_frame = FIMC_SCS_CB(set_sensor_stat_control_per_frame);
 #ifdef USE_3HDR_CAMERA_INTERFACE
-	itf->cis_ext_itf_ops.set_sensor_lsc_table_init = set_sensor_lsc_table_init;
-	itf->cis_ext_itf_ops.set_sensor_tone_control = set_sensor_tone_control;
-	itf->cis_ext_itf_ops.set_sensor_ev_control = set_sensor_ev_control;
+	itf->cis_ext_itf_ops.set_sensor_lsc_table_init = FIMC_SCS_CB(set_sensor_lsc_table_init);
+	itf->cis_ext_itf_ops.set_sensor_tone_control = FIMC_SCS_CB(set_sensor_tone_control);
+	itf->cis_ext_itf_ops.set_sensor_ev_control = FIMC_SCS_CB(set_sensor_ev_control);
 #endif
 
 	/* Sensor dual sceanrio interface */
-	itf->dual_itf_ops.get_sensor_state = get_sensor_state;
-	itf->dual_itf_ops.get_reuse_3a_state = get_reuse_3a_state;
-	itf->dual_itf_ops.set_reuse_ae_exposure = set_reuse_ae_exposure;
-	itf->dual_itf_ops.reserved[0] = dual_reserved_0;
-	itf->dual_itf_ops.reserved[1] = dual_reserved_1;
+	itf->dual_itf_ops.get_sensor_state = FIMC_SCS_CB(get_sensor_state);
+	itf->dual_itf_ops.get_reuse_3a_state = FIMC_SCS_CB(get_reuse_3a_state);
+	itf->dual_itf_ops.set_reuse_ae_exposure = FIMC_SCS_CB(set_reuse_ae_exposure);
+	itf->dual_itf_ops.reserved[0] = FIMC_SCS_CB(dual_reserved_0);
+	itf->dual_itf_ops.reserved[1] = FIMC_SCS_CB(dual_reserved_1);
 
-	itf->cis_ext2_itf_ops.request_wb_gain = request_wb_gain;
-	itf->cis_ext2_itf_ops.set_sensor_info_mfhdr_mode_change = set_sensor_info_mfhdr_mode_change;
+	itf->cis_ext2_itf_ops.request_wb_gain = FIMC_SCS_CB(request_wb_gain);
+	itf->cis_ext2_itf_ops.set_sensor_info_mfhdr_mode_change = FIMC_SCS_CB(set_sensor_info_mfhdr_mode_change);
 
 	return ret;
 }

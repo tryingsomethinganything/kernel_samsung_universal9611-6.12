@@ -14,12 +14,15 @@
 #include <linux/file.h>
 #include <linux/slab.h>
 #include <linux/firmware.h>
+#include <linux/module.h>
 
 #ifndef KSTAT_QUERY_FLAGS
 #define KSTAT_QUERY_FLAGS AT_STATX_SYNC_AS_STAT
 #endif
 #include "fimc-is-binary.h"
 #include "exynos-fimc-is-sensor.h"
+
+MODULE_IMPORT_NS(VFS_internal_I_am_really_a_filesystem_and_am_NOT_a_driver);
 
 /* the version storage of each library binary */
 struct lib_ver { char v[LIBRARY_VER_LEN + 1]; };

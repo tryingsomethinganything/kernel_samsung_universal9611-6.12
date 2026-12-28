@@ -3608,7 +3608,7 @@ static void abox_change_cpu_gear(struct device *dev, struct abox_data *data)
 	struct abox_qos_request *request;
 	unsigned int gear = UINT_MAX;
 	unsigned int clksrc_to_aclk = 0;
-	s32 freq;
+	s32 freq = 0;
 
 	dev_dbg(dev, "%s\n", __func__);
 
@@ -3634,7 +3634,7 @@ static void abox_change_cpu_gear(struct device *dev, struct abox_data *data)
 	}
 
 	if (data->cpu_gear != gear) {
-		freq = (gear <= ARRAY_SIZE(data->pm_qos_aud)) ?
+		freq = (gear > 0 && gear <= ARRAY_SIZE(data->pm_qos_aud)) ?
 				data->pm_qos_aud[gear - 1] : 0;
 		exynos_pm_qos_update_request(&abox_pm_qos_aud, freq);
 	}
@@ -4961,7 +4961,7 @@ static void abox_system_ipc_handler(struct device *dev,
 					ABOX_DBG_DUMP_FIRMWARE, type);
 			abox_dbg_dump_mem(dev, data, ABOX_DBG_DUMP_FIRMWARE,
 					type);
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 			abox_debug_string_update(system_msg->param1,
 				abox_addr_to_kernel_addr(data, system_msg->bundle.param_s32[0]));
 #endif
@@ -4970,7 +4970,7 @@ static void abox_system_ipc_handler(struct device *dev,
 			abox_dbg_print_gpr(dev, data);
 			abox_dbg_dump_gpr(dev, data, ABOX_DBG_DUMP_VSS, type);
 			abox_dbg_dump_mem(dev, data, ABOX_DBG_DUMP_VSS, type);
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 			abox_debug_string_update(system_msg->param1, NULL);
 #endif
 			break;
@@ -4980,7 +4980,7 @@ static void abox_system_ipc_handler(struct device *dev,
 					type);
 			abox_dbg_dump_mem(dev, data, ABOX_DBG_DUMP_FIRMWARE,
 					type);
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 			abox_debug_string_update(system_msg->param1, NULL);
 #endif
 			break;
@@ -6070,7 +6070,7 @@ static int abox_modem_notifier(struct notifier_block *nb,
 		system_msg->msgtype = ABOX_START_VSS;
 		abox_request_ipc(dev, msg.ipcid, &msg, sizeof(msg), 1, 0);
 		break;
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 	case MODEM_EVENT_RESET:
 	case MODEM_EVENT_EXIT:
 	case MODEM_EVENT_WATCHDOG:

@@ -32,6 +32,7 @@
 #include "fimc-is-device-ischain.h"
 
 #include "../../interface/fimc-is-interface-ischain.h"
+#include "../../interface/fimc-is-scs.h"
 #include "../../hardware/fimc-is-hw-control.h"
 #include "../../hardware/fimc-is-hw-mcscaler-v2.h"
 #ifdef ENABLE_FULLCHAIN_OVERFLOW_RECOVERY
@@ -705,7 +706,7 @@ static __nocfi inline void fimc_is_isr1_ddk(void *data)
 
 	if (intr_hw->valid) {
 		fimc_is_enter_lib_isr();
-		intr_hw->handler(intr_hw->id, intr_hw->ctx);
+		FIMC_SCS_CALL(intr_hw->handler, intr_hw->id, intr_hw->ctx);
 		fimc_is_exit_lib_isr();
 	} else {
 		err_itfc("[ID:%d](1) empty handler!!", itf_hw->id);
@@ -722,7 +723,7 @@ static __nocfi inline void fimc_is_isr2_ddk(void *data)
 
 	if (intr_hw->valid) {
 		fimc_is_enter_lib_isr();
-		intr_hw->handler(intr_hw->id, intr_hw->ctx);
+		FIMC_SCS_CALL(intr_hw->handler, intr_hw->id, intr_hw->ctx);
 		fimc_is_exit_lib_isr();
 	} else {
 		err_itfc("[ID:%d](2) empty handler!!", itf_hw->id);

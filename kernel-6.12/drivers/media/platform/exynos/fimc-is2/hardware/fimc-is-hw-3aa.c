@@ -37,10 +37,10 @@ static __nocfi int fimc_is_hw_3aa_open(struct fimc_is_hw_ip *hw_ip, u32 instance
 	hw_3aa = (struct fimc_is_hw_3aa *)hw_ip->priv_info;
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	ret = get_lib_func(LIB_FUNC_3AA, (void **)&hw_3aa->lib_func);
+	ret = (int)FIMC_SCS_CALL(get_lib_func, LIB_FUNC_3AA, (void **)&hw_3aa->lib_func);
 	fpsimd_put();
 #else
-	ret = get_lib_func(LIB_FUNC_3AA, (void **)&hw_3aa->lib_func);
+	ret = (int)FIMC_SCS_CALL(get_lib_func, LIB_FUNC_3AA, (void **)&hw_3aa->lib_func);
 #endif
 
 	if (hw_3aa->lib_func == NULL) {

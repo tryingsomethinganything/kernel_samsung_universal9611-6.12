@@ -233,18 +233,61 @@ static int mss100_set_lp_mode(struct mss100_ts *ts, bool enter)
 
 		mss100_clear_input(ts);
 		mss100_update_irq_wake(ts, true);
-		ts->lp_mode = true;
+		WRITE_ONCE(ts->lp_mode, true);
 		return ret;
 	}
 
 	mss100_update_irq_wake(ts, false);
-	ts->lp_mode = false;
+	WRITE_ONCE(ts->lp_mode, false);
 	ret = mss100_set_power_state(ts, TO_TOUCH_MODE);
 	if (ret)
 		dev_warn(&ts->client->dev,
 			 "exit LP mode failed: %d\n", ret);
 	mss100_clear_input(ts);
 	return ret;
+}
+
+static void mss100_drain_lp_gesture(struct mss100_ts *ts)
+{
+	u8 info = 0;
+	u8 buf[MSS100_MAX_PACKET_BYTES];
+	unsigned int sz;
+	int ret;
+
+	ret = mss100_i2c_read(ts->client, MIP_R0_EVENT,
+			      MIP_R1_EVENT_PACKET_INFO, &info, 1);
+	if (ret || !(info >> 7))
+		return;
+
+	sz = info & 0x7f;
+	if (!sz || sz > sizeof(buf))
+		return;
+
+	ret = mss100_i2c_read(ts->client, MIP_R0_EVENT,
+			      MIP_R1_EVENT_PACKET_DATA, buf, sz);
+	if (ret)
+		return;
+
+	dev_info(&ts->client->dev,
+		 "LPM alert sz=%u b0=0x%02x b1=0x%02x b2=0x%02x b3=0x%02x\n",
+		 sz, buf[0], sz > 1 ? buf[1] : 0, sz > 2 ? buf[2] : 0,
+		 sz > 3 ? buf[3] : 0);
+
+	if (sz >= 4 && buf[0] == MIP_ALERT_SPONGE_GESTURE && buf[1] == 2) {
+		u8 s_feature = (buf[2] >> 6) & 0x03;
+		u8 gesture_type = (buf[2] >> 2) & 0x0F;
+		u8 gesture_id = buf[3];
+
+		if (s_feature &&
+		    gesture_type == MMS_GESTURE_CODE_DOUBLE_TAP &&
+		    gesture_id == MMS_GESTURE_ID_DOUBLETAP_TO_WAKEUP) {
+			dev_info(&ts->client->dev, "DT2W wakeup event\n");
+			input_report_key(ts->input, KEY_WAKEUP, 1);
+			input_sync(ts->input);
+			input_report_key(ts->input, KEY_WAKEUP, 0);
+			input_sync(ts->input);
+		}
+	}
 }
 
 static irqreturn_t mss100_irq_handler(int irq, void *dev_id)
@@ -256,7 +299,7 @@ static irqreturn_t mss100_irq_handler(int irq, void *dev_id)
 	unsigned int sz;
 	int i, ret;
 
-	if (ts->lp_mode) {
+	if (READ_ONCE(ts->lp_mode)) {
 		pm_wakeup_event(&ts->client->dev, 1000);
 		ret = wait_for_completion_interruptible_timeout(&ts->resume_done,
 							       msecs_to_jiffies(500));
@@ -265,6 +308,9 @@ static irqreturn_t mss100_irq_handler(int irq, void *dev_id)
 					     "LPM resume wait failed: %d\n", ret);
 			return IRQ_HANDLED;
 		}
+		/* If resume() already drained the LPM packet and exited LPM, stop here. */
+		if (!READ_ONCE(ts->lp_mode))
+			return IRQ_HANDLED;
 	}
 
 	ret = mss100_i2c_read(ts->client, MIP_R0_EVENT,
@@ -298,6 +344,10 @@ static irqreturn_t mss100_irq_handler(int irq, void *dev_id)
 		return IRQ_HANDLED;
 	}
 	if (category != 0) {
+		dev_info(&ts->client->dev,
+			 "alert sz=%u b0=0x%02x b1=0x%02x b2=0x%02x b3=0x%02x\n",
+			 sz, buf[0], sz > 1 ? buf[1] : 0, sz > 2 ? buf[2] : 0,
+			 sz > 3 ? buf[3] : 0);
 		if (sz >= 4 && buf[0] == MIP_ALERT_SPONGE_GESTURE && buf[1] == 2) {
 			u8 s_feature = (buf[2] >> 6) & 0x03;
 			u8 gesture_type = (buf[2] >> 2) & 0x0F;
@@ -689,9 +739,11 @@ static int mss100_resume(struct device *dev)
 
 	mutex_lock(&ts->lock);
 	if (ts->enabled) {
-		if (ts->lp_mode)
+		if (ts->lp_mode) {
+			/* Read pending 0xF1 sponge DT2W packet before TO_TOUCH_MODE clears it */
+			mss100_drain_lp_gesture(ts);
 			mss100_set_lp_mode(ts, false);
-		else if (ts->client->irq > 0)
+		} else if (ts->client->irq > 0)
 			enable_irq(ts->client->irq);
 	}
 	complete_all(&ts->resume_done);

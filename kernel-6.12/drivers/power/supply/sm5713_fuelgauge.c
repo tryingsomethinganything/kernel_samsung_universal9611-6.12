@@ -4,6 +4,7 @@
 #include <linux/i2c.h>
 #include <linux/iio/consumer.h>
 #include <linux/module.h>
+#include <linux/pm.h>
 #include <linux/power_supply.h>
 #include <linux/regmap.h>
 #include <linux/sysfs.h>
@@ -38,6 +39,9 @@ struct sm5713_fg {
 	int charge_full_design_uah;
 	int voltage_max_design_uv;
 	int voltage_min_design_uv;
+	bool suspended;
+	int last_temp;
+	int last_soc;
 };
 
 static int sm5713_fg_scale(u32 raw)
@@ -61,6 +65,7 @@ static int sm5713_fg_read_soc(struct sm5713_fg *fg, int *decipercent)
 
 	*decipercent = FIELD_GET(SM5713_FG_SOC_INT, reg) * 10;
 	*decipercent += (FIELD_GET(SM5713_FG_SOC_FRAC, reg) * 10) / 256;
+	fg->last_soc = *decipercent;
 
 	return 0;
 }
@@ -105,8 +110,14 @@ static int sm5713_fg_read_temp(struct sm5713_fg *fg, int *decidegc)
 	unsigned int reg;
 	int adc, ret;
 
+	if (READ_ONCE(fg->suspended)) {
+		*decidegc = fg->last_temp;
+		return 0;
+	}
+
 	if (fg->thm_chan && iio_read_channel_raw(fg->thm_chan, &adc) >= 0) {
 		*decidegc = sm5713_fg_adc_to_temp(adc);
+		fg->last_temp = *decidegc;
 		return 0;
 	}
 
@@ -117,6 +128,7 @@ static int sm5713_fg_read_temp(struct sm5713_fg *fg, int *decidegc)
 	*decidegc = DIV_ROUND_CLOSEST(FIELD_GET(SM5713_FG_TEMP_DATA, reg) * 10, 16);
 	if (reg & SM5713_FG_SIGN)
 		*decidegc = -*decidegc;
+	fg->last_temp = *decidegc;
 
 	return 0;
 }
@@ -168,6 +180,31 @@ static int sm5713_fg_get_property(struct power_supply *psy,
 	unsigned int reg;
 	int value;
 	int ret;
+
+	if (READ_ONCE(fg->suspended)) {
+		switch (psp) {
+		case POWER_SUPPLY_PROP_TEMP:
+			val->intval = fg->last_temp;
+			return 0;
+		case POWER_SUPPLY_PROP_CAPACITY:
+			val->intval = clamp(fg->last_soc / 10, 0, 100);
+			return 0;
+		case POWER_SUPPLY_PROP_PRESENT:
+			val->intval = 1;
+			return 0;
+		case POWER_SUPPLY_PROP_TECHNOLOGY:
+			val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
+			return 0;
+		case POWER_SUPPLY_PROP_STATUS:
+			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
+			return 0;
+		case POWER_SUPPLY_PROP_HEALTH:
+			val->intval = POWER_SUPPLY_HEALTH_GOOD;
+			return 0;
+		default:
+			return -EAGAIN;
+		}
+	}
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_STATUS:
@@ -401,6 +438,9 @@ static int sm5713_fg_probe(struct i2c_client *client)
 	fg->charge_full_design_uah = 6000000;
 	fg->voltage_max_design_uv = 4400000;
 	fg->voltage_min_design_uv = 3400000;
+	fg->last_temp = 250;
+	fg->last_soc = 500;
+	i2c_set_clientdata(client, fg);
 
 	psy_cfg.drv_data = fg;
 	psy_cfg.fwnode = dev_fwnode(dev);
@@ -440,9 +480,32 @@ static const struct i2c_device_id sm5713_fg_i2c_id[] = {
 };
 MODULE_DEVICE_TABLE(i2c, sm5713_fg_i2c_id);
 
+static int sm5713_fg_prepare(struct device *dev)
+{
+	struct sm5713_fg *fg = dev_get_drvdata(dev);
+
+	if (fg)
+		WRITE_ONCE(fg->suspended, true);
+	return 0;
+}
+
+static void sm5713_fg_complete(struct device *dev)
+{
+	struct sm5713_fg *fg = dev_get_drvdata(dev);
+
+	if (fg)
+		WRITE_ONCE(fg->suspended, false);
+}
+
+static const struct dev_pm_ops sm5713_fg_pm_ops = {
+	.prepare = sm5713_fg_prepare,
+	.complete = sm5713_fg_complete,
+};
+
 static struct i2c_driver sm5713_fg_driver = {
 	.driver = {
 		.name		= "sm5713-fuelgauge",
+		.pm		= pm_ptr(&sm5713_fg_pm_ops),
 		.of_match_table	= sm5713_fg_of_match,
 	},
 	.probe		= sm5713_fg_probe,

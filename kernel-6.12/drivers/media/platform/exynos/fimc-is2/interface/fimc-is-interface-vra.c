@@ -11,24 +11,25 @@
  */
 
 #include "fimc-is-interface-vra.h"
+#include "fimc-is-scs.h"
 #include <linux/fs.h>
 #include <linux/slab.h>
 #include <linux/uaccess.h>
 
 struct fimc_is_lib_vra *g_lib_vra;
 
-static void fimc_is_lib_vra_callback_frw_abort(void)
+void fimc_is_lib_vra_callback_frw_abort(void)
 {
 	dbg_lib(3, "vra_callback_frw_abort\n");
 }
 
-static void fimc_is_lib_vra_callback_frw_hw_err(u32 ch_index, u32 err_mask)
+void fimc_is_lib_vra_callback_frw_hw_err(u32 ch_index, u32 err_mask)
 {
 	err_lib("callback_frw_hw_err: ch_index(%#x), err_mask(%#x)",
 		ch_index, err_mask);
 }
 
-static void fimc_is_lib_vra_callback_final_output_ready(u32 instance,
+void fimc_is_lib_vra_callback_final_output_ready(u32 instance,
 	u32 num_all_faces, const struct api_vra_out_face *faces_ptr,
 	const struct api_vra_out_list_info *out_list_info_ptr)
 {
@@ -133,7 +134,7 @@ static void fimc_is_lib_vra_callback_final_output_ready(u32 instance,
 #endif
 }
 
-static void fimc_is_lib_vra_callback_crnt_fr_output_ready(u32 instance,
+void fimc_is_lib_vra_callback_crnt_fr_output_ready(u32 instance,
 	u32 num_all_faces, const struct api_vra_face_base_str *faces_ptr,
 	const struct api_vra_out_list_info *out_list_info_ptr)
 {
@@ -163,7 +164,7 @@ static void fimc_is_lib_vra_callback_crnt_fr_output_ready(u32 instance,
 }
 
 #ifdef ENABLE_HYBRID_FD
-static void fimc_is_lib_vra_callback_post_detect_ready(u32 instance,
+void fimc_is_lib_vra_callback_post_detect_ready(u32 instance,
 	u32 num_all_faces, const struct api_vra_pdt_out_face *faces_ptr,
 	const struct api_vra_out_list_info *out_list_info_ptr)
 {
@@ -222,13 +223,13 @@ __nocfi int fimc_is_lib_vra_set_post_detect_output(struct fimc_is_lib_vra *lib_v
 }
 #endif
 
-static void fimc_is_lib_vra_callback_end_input(u32 instance,
+void fimc_is_lib_vra_callback_end_input(u32 instance,
 		u32 frame_index, unsigned char *base_address)
 {
 	dbg_lib(3, "lib_vra_callback_end_input: base_addr(%p)\n", base_address);
 }
 
-static void fimc_is_lib_vra_callback_frame_error(u32 instance,
+void fimc_is_lib_vra_callback_frame_error(u32 instance,
 	enum api_vra_sen_err error_type, u32 additonal_info)
 {
 	struct fimc_is_lib_vra *lib_vra = g_lib_vra;
@@ -612,17 +613,17 @@ __nocfi int fimc_is_lib_vra_init_frame_work(struct fimc_is_lib_vra *lib_vra,
 		lib_vra->fr_work_init.hw_regs_base_adr);
 
 	callbacks = &lib_vra->fr_work_init.call_backs;
-	callbacks->frw_abort_func_ptr     = fimc_is_lib_vra_callback_frw_abort;
-	callbacks->frw_hw_err_func_ptr    = fimc_is_lib_vra_callback_frw_hw_err;
-	callbacks->sen_final_output_ready_ptr = fimc_is_lib_vra_callback_final_output_ready;
-	callbacks->sen_crnt_fr_output_ready_ptr = fimc_is_lib_vra_callback_crnt_fr_output_ready;
-	callbacks->sen_end_input_proc_ptr = fimc_is_lib_vra_callback_end_input;
-	callbacks->sen_error_ptr          = fimc_is_lib_vra_callback_frame_error;
+	callbacks->frw_abort_func_ptr     = FIMC_SCS_CB(fimc_is_lib_vra_callback_frw_abort);
+	callbacks->frw_hw_err_func_ptr    = FIMC_SCS_CB(fimc_is_lib_vra_callback_frw_hw_err);
+	callbacks->sen_final_output_ready_ptr = FIMC_SCS_CB(fimc_is_lib_vra_callback_final_output_ready);
+	callbacks->sen_crnt_fr_output_ready_ptr = FIMC_SCS_CB(fimc_is_lib_vra_callback_crnt_fr_output_ready);
+	callbacks->sen_end_input_proc_ptr = FIMC_SCS_CB(fimc_is_lib_vra_callback_end_input);
+	callbacks->sen_error_ptr          = FIMC_SCS_CB(fimc_is_lib_vra_callback_frame_error);
 	callbacks->sen_stat_collected_ptr = NULL;
 #if defined(ENABLE_HYBRID_FD)
 	callbacks->frw_invoke_hybrid_pr_ptr	= NULL;
 	callbacks->frw_abort_hybrid_pr_ptr	= NULL;
-	callbacks->sen_post_detect_ready_ptr	= fimc_is_lib_vra_callback_post_detect_ready;
+	callbacks->sen_post_detect_ready_ptr	= FIMC_SCS_CB(fimc_is_lib_vra_callback_post_detect_ready);
 #else
 	callbacks->frw_invoke_hybrid_pr_ptr	= NULL;
 	callbacks->frw_abort_hybrid_pr_ptr	= NULL;
@@ -1279,32 +1280,32 @@ __nocfi void fimc_is_lib_vra_os_funcs(void)
 {
 	struct fimc_is_lib_vra_os_system_funcs funcs;
 
-	funcs.control_task_set_event = fimc_is_lib_vra_set_event_control;
-	funcs.fw_algs_task_set_event = fimc_is_lib_vra_set_event_fw_algs;
-	funcs.set_dram_adr_from_core_to_vdma = fimc_is_dva_vra;
-	funcs.clean_cache_region             = fimc_is_inv_vra;
-	funcs.invalidate_cache_region        = fimc_is_inv_vra;
-	funcs.data_write_back_cache_region   = fimc_is_clean_vra;
-	funcs.log_write_console              = fimc_is_log_write_console;
-	funcs.log_write                      = fimc_is_log_write;
+	funcs.control_task_set_event = FIMC_SCS_CB(fimc_is_lib_vra_set_event_control);
+	funcs.fw_algs_task_set_event = FIMC_SCS_CB(fimc_is_lib_vra_set_event_fw_algs);
+	funcs.set_dram_adr_from_core_to_vdma = FIMC_SCS_CB(fimc_is_dva_vra);
+	funcs.clean_cache_region             = FIMC_SCS_CB(fimc_is_inv_vra);
+	funcs.invalidate_cache_region        = FIMC_SCS_CB(fimc_is_inv_vra);
+	funcs.data_write_back_cache_region   = FIMC_SCS_CB(fimc_is_clean_vra);
+	funcs.log_write_console              = FIMC_SCS_CB(fimc_is_log_write_console);
+	funcs.log_write                      = FIMC_SCS_CB(fimc_is_log_write);
 
-	funcs.spin_lock_init 	     = fimc_is_spin_lock_init;
-	funcs.spin_lock_finish 	     = fimc_is_spin_lock_finish;
-	funcs.spin_lock              = fimc_is_spin_lock;
-	funcs.spin_unlock            = fimc_is_spin_unlock;
-	funcs.spin_lock_irq          = fimc_is_spin_lock_irq;
-	funcs.spin_unlock_irq        = fimc_is_spin_unlock_irq;
-	funcs.spin_lock_irqsave      = fimc_is_spin_lock_irqsave;
-	funcs.spin_unlock_irqrestore = fimc_is_spin_unlock_irqrestore;
-	funcs.lib_assert       = fimc_is_lib_vra_assert;
-	funcs.lib_in_irq       = fimc_is_lib_in_irq;
+	funcs.spin_lock_init 	     = FIMC_SCS_CB(fimc_is_spin_lock_init);
+	funcs.spin_lock_finish 	     = FIMC_SCS_CB(fimc_is_spin_lock_finish);
+	funcs.spin_lock              = FIMC_SCS_CB(fimc_is_spin_lock);
+	funcs.spin_unlock            = FIMC_SCS_CB(fimc_is_spin_unlock);
+	funcs.spin_lock_irq          = FIMC_SCS_CB(fimc_is_spin_lock_irq);
+	funcs.spin_unlock_irq        = FIMC_SCS_CB(fimc_is_spin_unlock_irq);
+	funcs.spin_lock_irqsave      = FIMC_SCS_CB(fimc_is_spin_lock_irqsave);
+	funcs.spin_unlock_irqrestore = FIMC_SCS_CB(fimc_is_spin_unlock_irqrestore);
+	funcs.lib_assert       = FIMC_SCS_CB(fimc_is_lib_vra_assert);
+	funcs.lib_in_irq       = FIMC_SCS_CB(fimc_is_lib_in_irq);
 
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	((vra_set_os_funcs_t)VRA_LIB_ADDR)((void *)&funcs);
+	FIMC_SCS_CALL((vra_set_os_funcs_t)VRA_LIB_ADDR, (void *)&funcs);
 	fpsimd_put();
 #else
-	((vra_set_os_funcs_t)VRA_LIB_ADDR)((void *)&funcs);
+	FIMC_SCS_CALL((vra_set_os_funcs_t)VRA_LIB_ADDR, (void *)&funcs);
 #endif
 }
 

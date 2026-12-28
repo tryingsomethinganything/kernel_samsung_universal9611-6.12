@@ -2606,7 +2606,7 @@ static inline u16 read_ap2cp_irq(struct mem_link_device *mld)
 
 struct shmem_srinfo {
 	unsigned int size;
-	char buf[0];
+	char buf[];
 };
 
 static char *shmem_get_srinfo_address(struct link_device *ld)

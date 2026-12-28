@@ -6,6 +6,7 @@
 #include <linux/debugfs.h>
 #include <linux/io.h>
 #include <linux/module.h>
+#include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/thermal.h>
@@ -55,6 +56,8 @@ struct exynos9610_tmu {
 	unsigned long isp_cdev_state;
 	struct thermal_cooling_device *isp_cdev;
 	struct work_struct hotplug_work;
+	struct mutex lock;
+	bool suspended;
 	bool big_hotplug_target;
 	bool big_hotplugged_out;
 };
@@ -144,6 +147,16 @@ static int exynos9610_tmu_get_temp(struct thermal_zone_device *tz, int *temp)
 	int hottest = INT_MIN;
 	int a, b, c;
 
+	mutex_lock(&tmu->lock);
+	if (READ_ONCE(tmu->suspended)) {
+		mutex_unlock(&tmu->lock);
+		if (zone->n) {
+			*temp = zone->last;
+			return 0;
+		}
+		return -EAGAIN;
+	}
+
 	if (zone->sensor < EXYNOS9610_TMU_SENSOR_MAX) {
 		first = zone->sensor;
 		last = zone->sensor + 1;
@@ -171,6 +184,8 @@ static int exynos9610_tmu_get_temp(struct thermal_zone_device *tz, int *temp)
 
 		hottest = max(hottest, temp);
 	}
+
+	mutex_unlock(&tmu->lock);
 
 	if (hottest == INT_MIN)
 		return -ENODATA;
@@ -222,12 +237,19 @@ static int exynos9610_tmu_raw_show(struct seq_file *s, void *unused)
 	for (i = 0; i < ARRAY_SIZE(tmu->trim); i++)
 		seq_printf(s, "trim%u %08x\n", i, tmu->trim[i]);
 
+	mutex_lock(&tmu->lock);
+	if (READ_ONCE(tmu->suspended)) {
+		mutex_unlock(&tmu->lock);
+		return -EAGAIN;
+	}
+
 	for (i = 0x00; i <= 0x1c; i += 4)
 		seq_printf(s, "%02x %08x\n", i, readl(tmu->base + i));
 	for (i = 0x20; i <= 0x74; i += 4)
 		seq_printf(s, "%02x %08x\n", i, readl(tmu->base + i));
 	for (i = 0x440; i <= 0x448; i += 4)
 		seq_printf(s, "%03x %08x\n", i, readl(tmu->base + i));
+	mutex_unlock(&tmu->lock);
 
 	return 0;
 }
@@ -267,6 +289,7 @@ static int exynos9610_tmu_probe(struct platform_device *pdev)
 	writel(ctrl, tmu->base + EXYNOS9610_TMU_REG_CONTROL);
 
 	tmu->dev = dev;
+	mutex_init(&tmu->lock);
 	INIT_WORK(&tmu->hotplug_work, exynos9610_tmu_hotplug_work);
 	platform_set_drvdata(pdev, tmu);
 
@@ -316,10 +339,15 @@ static int exynos9610_tmu_suspend(struct device *dev)
 	struct exynos9610_tmu *tmu = dev_get_drvdata(dev);
 	u32 ctrl;
 
-	ctrl = readl(tmu->base + EXYNOS9610_TMU_REG_CONTROL);
-	ctrl &= ~EXYNOS9610_TMU_CORE_EN;
-	writel(ctrl, tmu->base + EXYNOS9610_TMU_REG_CONTROL);
-	clk_disable(tmu->clk);
+	mutex_lock(&tmu->lock);
+	if (!tmu->suspended) {
+		WRITE_ONCE(tmu->suspended, true);
+		ctrl = readl(tmu->base + EXYNOS9610_TMU_REG_CONTROL);
+		ctrl &= ~EXYNOS9610_TMU_CORE_EN;
+		writel(ctrl, tmu->base + EXYNOS9610_TMU_REG_CONTROL);
+		clk_disable(tmu->clk);
+	}
+	mutex_unlock(&tmu->lock);
 	return 0;
 }
 
@@ -327,15 +355,20 @@ static int exynos9610_tmu_resume(struct device *dev)
 {
 	struct exynos9610_tmu *tmu = dev_get_drvdata(dev);
 	u32 ctrl;
-	int ret;
+	int ret = 0;
 
-	ret = clk_enable(tmu->clk);
-	if (ret)
-		return ret;
-	ctrl = readl(tmu->base + EXYNOS9610_TMU_REG_CONTROL);
-	ctrl |= EXYNOS9610_TMU_CORE_EN;
-	writel(ctrl, tmu->base + EXYNOS9610_TMU_REG_CONTROL);
-	return 0;
+	mutex_lock(&tmu->lock);
+	if (tmu->suspended) {
+		ret = clk_enable(tmu->clk);
+		if (!ret) {
+			ctrl = readl(tmu->base + EXYNOS9610_TMU_REG_CONTROL);
+			ctrl |= EXYNOS9610_TMU_CORE_EN;
+			writel(ctrl, tmu->base + EXYNOS9610_TMU_REG_CONTROL);
+			WRITE_ONCE(tmu->suspended, false);
+		}
+	}
+	mutex_unlock(&tmu->lock);
+	return ret;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(exynos9610_tmu_pm_ops,

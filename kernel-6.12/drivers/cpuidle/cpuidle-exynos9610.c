@@ -40,13 +40,13 @@ static void __iomem *cl1_shortstop;
 static DEFINE_RAW_SPINLOCK(exynos9610_cpuidle_lock);
 static bool exynos9610_c2_disabled;
 
-static bool c2_enabled = true;
+static bool c2_enabled;
 module_param(c2_enabled, bool, 0644);
 static unsigned int c2_cl0_mask = 0xf;
 module_param(c2_cl0_mask, uint, 0644);
 static bool c2_cl1 = true;
 module_param(c2_cl1, bool, 0644);
-static bool cpd_enabled = true;
+static bool cpd_enabled;
 module_param(cpd_enabled, bool, 0644);
 static unsigned int cpd_residency_us = 3000;
 module_param(cpd_residency_us, uint, 0644);

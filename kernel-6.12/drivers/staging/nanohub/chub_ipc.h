@@ -30,7 +30,7 @@
 #endif
 #include <csp_common.h>
 #elif defined(AP_IPC)
-#if defined(CONFIG_NANOHUB)
+#if IS_ENABLED(CONFIG_NANOHUB)
 #include "comms.h"
 #elif defined(CONFIG_CONTEXTHUB_DRV)
 // TODO: Add packet size.. #define PACKET_SIZE_MAX ()
@@ -331,7 +331,7 @@ struct ipc_logbuf {
 	u32 size;
 	u32 token;
 	u32 full;
-	char buf[0];
+	char buf[];
 };
 
 #ifndef IPC_DATA_SIZE

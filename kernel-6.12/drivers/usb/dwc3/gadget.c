@@ -4806,6 +4806,28 @@ void dwc3_gadget_exit(struct dwc3 *dwc)
 			  dwc->ep0_trb, dwc->ep0_trb_addr);
 }
 
+void dwc3_gadget_role_disconnect(struct dwc3 *dwc)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&dwc->lock, flags);
+	if (dwc->current_dr_role != DWC3_GCTL_PRTCAP_DEVICE || !dwc->gadget) {
+		spin_unlock_irqrestore(&dwc->lock, flags);
+		return;
+	}
+	if (!dwc->connected && dwc->gadget->state == USB_STATE_NOTATTACHED) {
+		spin_unlock_irqrestore(&dwc->lock, flags);
+		return;
+	}
+
+	dwc->connected = false;
+	if (dwc->gadget_driver)
+		dwc3_disconnect_gadget(dwc);
+	dwc->gadget->speed = USB_SPEED_UNKNOWN;
+	usb_gadget_set_state(dwc->gadget, USB_STATE_NOTATTACHED);
+	spin_unlock_irqrestore(&dwc->lock, flags);
+}
+
 int dwc3_gadget_suspend(struct dwc3 *dwc)
 {
 	unsigned long flags;

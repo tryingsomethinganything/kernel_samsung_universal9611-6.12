@@ -48,6 +48,7 @@
 #include "fimc-is-groupmgr.h"
 
 #include "fimc-is-device-sensor.h"
+#include "interface/fimc-is-scs.h"
 #include "fimc-is-interface-wrap.h"
 #ifndef ENABLE_IS_CORE
 #include "fimc-is-device-sensor-peri.h"
@@ -2053,7 +2054,8 @@ int fimc_is_sensor_s_input(struct fimc_is_device_sensor *device,
 	}
 
 	/* set actuator data */
-	if (device->actuator[device->pdev->id]
+	if (device->pdev->id < ACTUATOR_MAX_ENUM
+		&& device->actuator[device->pdev->id]
 		&& module->ext.actuator_con.product_name == device->actuator[device->pdev->id]->id) {
 		u32 i2c_channel = module->ext.actuator_con.peri_setting.i2c.channel;
 
@@ -2990,10 +2992,10 @@ __nocfi int fimc_is_sensor_register_itf(struct fimc_is_device_sensor *device)
 	register_sensor_itf = (register_sensor_interface)SENSOR_REGISTER_FUNC_ADDR;
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	ret = register_sensor_itf((void *)&sensor_peri->sensor_interface);
+	ret = (int)FIMC_SCS_CALL(register_sensor_itf, (void *)&sensor_peri->sensor_interface);
 	fpsimd_put();
 #else
-	ret = register_sensor_itf((void *)&sensor_peri->sensor_interface);
+	ret = (int)FIMC_SCS_CALL(register_sensor_itf, (void *)&sensor_peri->sensor_interface);
 #endif
 	if (ret < 0) {
 		err("[SEN:%d] register_sensor_itf(lib) failed(%d)", module->sensor_id, ret);
@@ -3004,10 +3006,10 @@ __nocfi int fimc_is_sensor_register_itf(struct fimc_is_device_sensor *device)
 	register_sensor_itf = (register_sensor_interface)SENSOR_REGISTER_FUNC_ADDR_RTA;
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	ret = register_sensor_itf((void *)&sensor_peri->sensor_interface);
+	ret = (int)FIMC_SCS_CALL(register_sensor_itf, (void *)&sensor_peri->sensor_interface);
 	fpsimd_put();
 #else
-	ret = register_sensor_itf((void *)&sensor_peri->sensor_interface);
+	ret = (int)FIMC_SCS_CALL(register_sensor_itf, (void *)&sensor_peri->sensor_interface);
 #endif
 	if (ret < 0) {
 		err("[SEN:%d] register_sensor_itf(rta) failed(%d)", module->sensor_id, ret);

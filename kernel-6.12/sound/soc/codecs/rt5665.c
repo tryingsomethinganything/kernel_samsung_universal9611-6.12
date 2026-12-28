@@ -39,7 +39,7 @@
 #include <sound/initval.h>
 #include <sound/tlv.h>
 #include <sound/rt5665.h>
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 #define CHANGE_DEV_PRINT
 #include <sound/samsung/sec_audio_debug.h>
 #endif
@@ -5886,7 +5886,7 @@ static int rt5665_probe(struct snd_soc_component *codec)
 	}
 
 	schedule_delayed_work(&rt5665->calibrate_work, msecs_to_jiffies(100));
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 	sec_audio_bootlog(7, "%s done\n", __func__);
 #endif
 	return 0;
@@ -5896,7 +5896,7 @@ static void rt5665_remove(struct snd_soc_component *codec)
 {
 	struct rt5665_priv *rt5665 = snd_soc_component_get_drvdata(codec);
 
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 	sec_audio_bootlog(7, "%s\n", __func__);
 #endif
 	regmap_write(rt5665->regmap, RT5665_RESET, 0);
@@ -6380,7 +6380,7 @@ static int rt5665_i2c_probe(struct i2c_client *i2c)
 		ret = PTR_ERR(rt5665->regmap);
 		dev_err(&i2c->dev, "Failed to allocate register map: %d\n",
 			ret);
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 		sec_audio_bootlog(3, "Failed to allocate register map: %d\n",
 			ret);
 #endif
@@ -6391,7 +6391,7 @@ static int rt5665_i2c_probe(struct i2c_client *i2c)
 	if (val != RT5665_6_8_DEVICE_ID) {
 		dev_err(&i2c->dev,
 			"Device with ID register %x is not rt5665, power toggle\n", val);
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 		sec_audio_bootlog(3,
 			"Device with ID register %x is not rt5665, power toggle\n", val);
 #endif
@@ -6567,7 +6567,7 @@ static int rt5665_i2c_probe(struct i2c_client *i2c)
 
 	mutex_init(&rt5665->open_gender_mutex);
 
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 	sec_audio_bootlog(7, "%s done\n", __func__);
 #endif
 
@@ -6585,7 +6585,7 @@ static void rt5665_i2c_remove(struct i2c_client *i2c)
 {
 	struct rt5665_priv *rt5665 = i2c_get_clientdata(i2c);
 
-#ifdef CONFIG_SND_SOC_SAMSUNG_AUDIO
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_AUDIO)
 	sec_audio_bootlog(7, "%s\n", __func__);
 #endif
 	snd_soc_unregister_component(&i2c->dev);

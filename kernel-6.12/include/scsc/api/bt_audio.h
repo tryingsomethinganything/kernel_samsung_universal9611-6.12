@@ -130,6 +130,23 @@ int scsc_bt_audio_register(struct device *dev,
 		int (*dev_iommu_map)(struct device *, phys_addr_t, size_t),
 		void (*dev_iommu_unmap)(struct device *, size_t));
 int scsc_bt_audio_unregister(struct device *dev);
+
+struct abox_bt_scsc_ops {
+	phys_addr_t (*get_paddr_buf)(bool tx);
+	unsigned int (*get_rate)(int id);
+	int (*register_dev)(struct device *dev,
+			int (*dev_iommu_map)(struct device *, phys_addr_t, size_t),
+			void (*dev_iommu_unmap)(struct device *, size_t));
+	int (*unregister_dev)(struct device *dev);
+};
+
+#if IS_ENABLED(CONFIG_SND_SOC_SAMSUNG_ABOX)
+void abox_bt_register_scsc_ops(const struct abox_bt_scsc_ops *ops);
+void abox_bt_unregister_scsc_ops(const struct abox_bt_scsc_ops *ops);
+#else
+static inline void abox_bt_register_scsc_ops(const struct abox_bt_scsc_ops *ops) {}
+static inline void abox_bt_unregister_scsc_ops(const struct abox_bt_scsc_ops *ops) {}
+#endif
 #else
 struct scsc_bt_audio {
 	struct device			*dev;

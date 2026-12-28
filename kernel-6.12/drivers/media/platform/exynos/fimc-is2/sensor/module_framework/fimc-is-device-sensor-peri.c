@@ -16,6 +16,10 @@
 #include "interface/fimc-is-interface-library.h"
 #include "interface/fimc-is-interface-ddk.h"
 #include "fimc-is-device-sensor-peri.h"
+
+extern int request_reset_expo_gain(struct fimc_is_sensor_interface *itf,
+			enum fimc_is_exposure_gain_count num_data,
+			u32 *expo, u32 *tgain, u32 *again, u32 *dgain);
 #include "fimc-is-device-sensor.h"
 #include "fimc-is-video.h"
 #if defined(CONFIG_LEDS_S2MU106_FLASH)
@@ -477,7 +481,7 @@ int fimc_is_sensor_initial_setting_low_exposure(struct fimc_is_device_sensor_per
 	}
 
 #if !defined(DISABLE_LIB)
-	sensor_peri->sensor_interface.cis_itf_ops.request_reset_expo_gain(&sensor_peri->sensor_interface,
+	request_reset_expo_gain(&sensor_peri->sensor_interface,
 			EXPOSURE_GAIN_COUNT_3,
 			&expo.long_val,
 			tgain,
@@ -676,7 +680,7 @@ void fimc_is_sensor_setting_mode_change(struct fimc_is_device_sensor_peri *senso
 	 */
 	if (device->cfg->ex_mode != EX_LOW_RES_TETRA
 		&& sensor_ctrl->force_update == false) {
-		sensor_peri->sensor_interface.cis_itf_ops.request_reset_expo_gain(&sensor_peri->sensor_interface,
+		request_reset_expo_gain(&sensor_peri->sensor_interface,
 				num_data,
 				&expo.long_val,
 				tgain,
@@ -771,7 +775,7 @@ void fimc_is_sensor_flash_fire_work(struct work_struct *data)
 			fimc_is_sensor_peri_s_totalgain(device, expo, again, dgain);
 		}
 
-		sensor_peri->sensor_interface.cis_itf_ops.request_reset_expo_gain(&sensor_peri->sensor_interface,
+		request_reset_expo_gain(&sensor_peri->sensor_interface,
 			EXPOSURE_GAIN_COUNT_3,
 			&expo.val,
 			tgain,
@@ -802,7 +806,7 @@ void fimc_is_sensor_flash_fire_work(struct work_struct *data)
 			fimc_is_sensor_peri_s_totalgain(device, expo, again, dgain);
 		}
 
-		sensor_peri->sensor_interface.cis_itf_ops.request_reset_expo_gain(&sensor_peri->sensor_interface,
+		request_reset_expo_gain(&sensor_peri->sensor_interface,
 			EXPOSURE_GAIN_COUNT_3,
 			&expo.val,
 			tgain,
@@ -1682,7 +1686,7 @@ void fimc_is_sensor_long_term_mode_set_work(struct work_struct *data)
 		fimc_is_sensor_peri_s_totalgain(device, expo, again, dgain);
 	}
 
-	sensor_peri->sensor_interface.cis_itf_ops.request_reset_expo_gain(&sensor_peri->sensor_interface,
+	request_reset_expo_gain(&sensor_peri->sensor_interface,
 			EXPOSURE_GAIN_COUNT_3,
 			&expo.val,
 			tgain,

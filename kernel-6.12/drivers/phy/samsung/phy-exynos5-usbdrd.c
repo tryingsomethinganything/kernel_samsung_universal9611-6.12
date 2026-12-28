@@ -1045,33 +1045,45 @@ static int exynos5_usbdrd_phy_set_mode(struct phy *phy,
 {
 	struct phy_usb_instance *inst = phy_get_drvdata(phy);
 	struct exynos5_usbdrd_phy *phy_drd = to_usbdrd_phy(inst);
-	u32 utmi, hsp;
+	u32 utmi, hsp, paracon;
+	int ret;
 
 	if (!of_device_is_compatible(phy_drd->dev->of_node,
 				     "samsung,exynos9610-usbdrd-phy"))
 		return 0;
 
+	ret = clk_bulk_prepare_enable(phy_drd->drv_data->n_clks, phy_drd->clks);
+	if (ret)
+		return ret;
+
 	utmi = readl(phy_drd->reg_phy + EXYNOS850_DRD_UTMI);
 	hsp = readl(phy_drd->reg_phy + EXYNOS850_DRD_HSP);
+	paracon = readl(phy_drd->reg_phy + EXYNOS850_DRD_HSPPARACON);
+	paracon &= ~HSPPARACON_TXVREF;
 
 	switch (mode) {
 	case PHY_MODE_USB_HOST:
 		utmi |= UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN;
 		utmi &= ~(UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID);
 		hsp &= ~(HSP_VBUSVLDEXT | HSP_VBUSVLDEXTSEL);
+		paracon |= FIELD_PREP(HSPPARACON_TXVREF, 0xa);
 		break;
 	case PHY_MODE_USB_DEVICE:
 	case PHY_MODE_USB_OTG:
 		utmi &= ~(UTMI_DP_PULLDOWN | UTMI_DM_PULLDOWN);
 		utmi |= UTMI_FORCE_BVALID | UTMI_FORCE_VBUSVALID;
 		hsp |= HSP_VBUSVLDEXT | HSP_VBUSVLDEXTSEL;
+		paracon |= FIELD_PREP(HSPPARACON_TXVREF, 0xf);
 		break;
 	default:
+		clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
 		return 0;
 	}
 
 	writel(utmi, phy_drd->reg_phy + EXYNOS850_DRD_UTMI);
 	writel(hsp, phy_drd->reg_phy + EXYNOS850_DRD_HSP);
+	writel(paracon, phy_drd->reg_phy + EXYNOS850_DRD_HSPPARACON);
+	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
 	return 0;
 }
 
@@ -1283,6 +1295,7 @@ static const struct phy_ops exynos850_usbdrd_phy_ops = {
 	.exit		= exynos850_usbdrd_phy_exit,
 	.power_on	= exynos5_usbdrd_phy_power_on,
 	.power_off	= exynos5_usbdrd_phy_power_off,
+	.set_mode	= exynos5_usbdrd_phy_set_mode,
 	.owner		= THIS_MODULE,
 };
 

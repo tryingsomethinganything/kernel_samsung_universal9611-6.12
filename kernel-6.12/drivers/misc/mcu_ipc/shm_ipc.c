@@ -19,6 +19,8 @@
 #include <linux/slab.h>
 #include <linux/vmalloc.h>
 #include <linux/shm_ipc.h>
+#include <linux/notifier.h>
+#include <linux/modem_notifier.h>
 #include <linux/of_reserved_mem.h>
 
 #ifdef CONFIG_CP_RAM_LOGGING
@@ -790,3 +792,22 @@ EXPORT_SYMBOL_GPL(shm_get_security_param2);
 EXPORT_SYMBOL_GPL(shm_get_security_param3);
 EXPORT_SYMBOL_GPL(shm_get_use_cp_memory_map_flag);
 EXPORT_SYMBOL_GPL(shm_release_regions);
+
+static RAW_NOTIFIER_HEAD(modem_event_notifier);
+
+int register_modem_event_notifier(struct notifier_block *nb)
+{
+	if (!nb)
+		return -ENOENT;
+
+	return raw_notifier_chain_register(&modem_event_notifier, nb);
+}
+EXPORT_SYMBOL_GPL(register_modem_event_notifier);
+
+void modem_notify_event(enum modem_event evt)
+{
+	pr_err("event notify (%d) ++\n", evt);
+	raw_notifier_call_chain(&modem_event_notifier, evt, NULL);
+	pr_err("event notify (%d) --\n", evt);
+}
+EXPORT_SYMBOL_GPL(modem_notify_event);

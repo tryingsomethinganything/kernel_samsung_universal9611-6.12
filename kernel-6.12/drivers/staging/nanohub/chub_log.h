@@ -44,7 +44,7 @@ struct LOG_BUFFER {
 	volatile u32 size;
 	volatile u32 token;
 	volatile u32 full;
-	char buffer[0];
+	char buffer[];
 };
 
 void log_flush(struct log_buffer_info *info);

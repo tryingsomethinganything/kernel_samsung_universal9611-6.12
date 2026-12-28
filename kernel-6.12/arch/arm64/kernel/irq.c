@@ -37,6 +37,14 @@ DECLARE_PER_CPU(unsigned long *, irq_shadow_call_stack_ptr);
 
 #ifdef CONFIG_SHADOW_CALL_STACK
 DEFINE_PER_CPU(unsigned long *, irq_shadow_call_stack_ptr);
+DEFINE_PER_CPU(unsigned long, fimc_blob_irq_scs_sp);
+EXPORT_SYMBOL_GPL(fimc_blob_irq_scs_sp);
+DEFINE_PER_CPU(unsigned long, fimc_blob_irq_depth);
+EXPORT_SYMBOL_GPL(fimc_blob_irq_depth);
+extern void fimc_scs_blob_call(void);
+EXPORT_SYMBOL_GPL(fimc_scs_blob_call);
+extern void fimc_scs_cb_trampoline(void);
+EXPORT_SYMBOL_GPL(fimc_scs_cb_trampoline);
 #endif
 
 static void init_irq_scs(void)

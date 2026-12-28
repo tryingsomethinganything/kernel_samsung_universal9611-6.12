@@ -1946,9 +1946,16 @@ static struct platform_driver samsung_contexthub_ipc_driver = {
 	},
 };
 
-int nanohub_mailbox_init(void)
+extern int __init chub_log_debugfs_init(void);
+
+int __init nanohub_mailbox_init(void)
 {
-	return platform_driver_register(&samsung_contexthub_ipc_driver);
+	int ret = platform_driver_register(&samsung_contexthub_ipc_driver);
+#ifdef MODULE
+	if (!ret)
+		chub_log_debugfs_init();
+#endif
+	return ret;
 }
 
 static void __exit nanohub_mailbox_cleanup(void)

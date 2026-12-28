@@ -284,6 +284,8 @@ void fimc_is_isp_get_bcrop1_size(void __iomem *base_addr, u32 *width, u32 *heigh
 int fimc_is_lib_isp_reset_recovery(struct fimc_is_hw_ip *hw_ip,
 	struct fimc_is_lib_isp *this, u32 instance_id);
 
+#include "fimc-is-scs.h"
+
 #ifdef ENABLE_FPSIMD_FOR_USER
 #define CALL_LIBOP(lib, op, args...)					\
 	({								\
@@ -291,13 +293,13 @@ int fimc_is_lib_isp_reset_recovery(struct fimc_is_hw_ip *hw_ip,
 									\
 		fpsimd_get();						\
 		ret_call_libop = ((lib)->func->op ?			\
-				(lib)->func->op(args) : -EINVAL);	\
+				(int)FIMC_SCS_CALL((lib)->func->op, args) : -EINVAL);	\
 		fpsimd_put();						\
 									\
 	ret_call_libop;})
 #else
 #define CALL_LIBOP(lib, op, args...)				\
-	((lib)->func->op ? (lib)->func->op(args) : -EINVAL)
+	((lib)->func->op ? (int)FIMC_SCS_CALL((lib)->func->op, args) : -EINVAL)
 #endif
 
 #endif

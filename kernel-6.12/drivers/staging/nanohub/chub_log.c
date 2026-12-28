@@ -580,11 +580,13 @@ void log_printf(const char *format, ...)
 	}
 }
 
-static int __init log_late_initcall(void)
+int __init chub_log_debugfs_init(void)
 {
 	debugfs_create_u32("log_auto_save", S_IRWUG, chub_dbg_get_root_dir(),
 			   &log_auto_save);
 	return 0;
 }
 
-late_initcall(log_late_initcall);
+#ifndef MODULE
+late_initcall(chub_log_debugfs_init);
+#endif

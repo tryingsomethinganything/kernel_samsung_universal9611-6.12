@@ -74,6 +74,7 @@ fimc-is-objs += fimc-is-device-csi_v4.o \
 	interface/fimc-is-interface-ischain.o \
 	interface/fimc-is-interface-library.o \
 	interface/fimc-is-interface-vra.o \
+	$(if $(CONFIG_SHADOW_CALL_STACK),interface/fimc-is-scs-trampoline.o) \
 	ischain/fimc-is-v6_10_0/fimc-is-hw-chain.o \
 	ischain/fimc-is-v6_10_0/fimc-is-hw-dvfs.o \
 	ischain/fimc-is-v6_10_0/fimc-is-hw-pwr.o \

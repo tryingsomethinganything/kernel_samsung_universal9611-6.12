@@ -294,6 +294,22 @@ alternative_else_nop_endif
 	add	x21, sp, #PT_REGS_SIZE
 #endif
 	get_current_task tsk
+#ifdef CONFIG_SHADOW_CALL_STACK
+	/*
+	 * Prebuilt camera blobs clobber x18 (SCS pointer).  pt_regs->regs[18]
+	 * already saved it and kernel_exit 1 restores it; reload the live
+	 * kernel SCS pointer before any C code runs.
+	 */
+	ldr_this_cpu	x19, fimc_blob_irq_depth, x20
+	cbz	x19, 1001f
+	ldr_this_cpu	scs_sp, fimc_blob_irq_scs_sp, x20
+	b	1002f
+1001:
+	ldr	x19, [tsk, #TSK_TI_FLAGS]
+	tbz	x19, #TIF_FIMC_BLOB, 1002f
+	ldr	scs_sp, [tsk, #TSK_TI_SCS_SP]
+1002:
+#endif
 	.endif /* \el == 0 */
 	mrs	x22, elr_el1
 	mrs	x23, spsr_el1
@@ -423,6 +439,25 @@ alternative_else_nop_endif
 	mte_set_user_gcr tsk, x0, x1
 
 	apply_ssbd 0, x0, x1
+	.else
+#ifdef CONFIG_SHADOW_CALL_STACK
+	/*
+	 * Mirror of kernel_entry 1: save the unwound kernel SCS pointer back
+	 * before pt_regs->regs[18] restores the blob's x18.
+	 */
+	ldr_this_cpu	x0, fimc_blob_irq_depth, x1
+	cbz	x0, 1003f
+	adr_l	x0, fimc_blob_irq_scs_sp
+	get_this_cpu_offset x1
+	str	scs_sp, [x0, x1]
+	b	1004f
+1003:
+	get_current_task x0
+	ldr	x1, [x0, #TSK_TI_FLAGS]
+	tbz	x1, #TIF_FIMC_BLOB, 1004f
+	str	scs_sp, [x0, #TSK_TI_SCS_SP]
+1004:
+#endif
 	.endif
 
 	msr	elr_el1, x21			// set up the return data

@@ -11,6 +11,7 @@
  */
 
 #include "fimc-is-interface-wrap.h"
+#include "interface/fimc-is-scs.h"
 #include "fimc-is-interface-library.h"
 #include "fimc-is-param.h"
 
@@ -475,10 +476,10 @@ __nocfi int fimc_is_itf_power_down_wrap(struct fimc_is_interface *interface, u32
 #ifdef USE_DDK_SHUT_DOWN_FUNC
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	((ddk_shut_down_func_t)DDK_SHUT_DOWN_FUNC_ADDR)(data);
+	FIMC_SCS_CALL((ddk_shut_down_func_t)DDK_SHUT_DOWN_FUNC_ADDR, data);
 	fpsimd_put();
 #else
-	((ddk_shut_down_func_t)DDK_SHUT_DOWN_FUNC_ADDR)(data);
+	FIMC_SCS_CALL((ddk_shut_down_func_t)DDK_SHUT_DOWN_FUNC_ADDR, data);
 #endif
 #endif
 
@@ -507,10 +508,10 @@ __nocfi int fimc_is_itf_sensor_mode_wrap(struct fimc_is_device_ischain *device,
 		info_hw("%s: call RTA_SHUT_DOWN\n", __func__);
 #ifdef ENABLE_FPSIMD_FOR_USER
 		fpsimd_get();
-		((rta_shut_down_func_t)RTA_SHUT_DOWN_FUNC_ADDR)(data);
+		FIMC_SCS_CALL((rta_shut_down_func_t)RTA_SHUT_DOWN_FUNC_ADDR, data);
 		fpsimd_put();
 #else
-		((rta_shut_down_func_t)RTA_SHUT_DOWN_FUNC_ADDR)(data);
+		FIMC_SCS_CALL((rta_shut_down_func_t)RTA_SHUT_DOWN_FUNC_ADDR, data);
 #endif
 	}
 #else

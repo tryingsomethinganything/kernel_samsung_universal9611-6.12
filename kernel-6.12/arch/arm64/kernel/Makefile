@@ -83,6 +83,7 @@ ifeq ($(CONFIG_DEBUG_EFI),y)
 AFLAGS_head.o += -DVMLINUX_PATH="\"$(realpath $(objtree)/vmlinux)\""
 endif
 
+obj-$(CONFIG_SHADOW_CALL_STACK) += fimc_scs.o
 obj-$(CONFIG_UH)        += uh_entry.o
 
 # for cleaning

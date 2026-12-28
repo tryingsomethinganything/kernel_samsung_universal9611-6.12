@@ -334,10 +334,10 @@ static __nocfi int fimc_is_hw_vra_open(struct fimc_is_hw_ip *hw_ip, u32 instance
 
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	get_lib_vra_func((void *)&hw_vra->lib_vra.itf_func);
+	FIMC_SCS_CALL(get_lib_vra_func, (void *)&hw_vra->lib_vra.itf_func);
 	fpsimd_put();
 #else
-	get_lib_vra_func((void *)&hw_vra->lib_vra.itf_func);
+	FIMC_SCS_CALL(get_lib_vra_func, (void *)&hw_vra->lib_vra.itf_func);
 #endif
 	msdbg_hw(2, "library interface was initialized\n", instance, hw_ip);
 

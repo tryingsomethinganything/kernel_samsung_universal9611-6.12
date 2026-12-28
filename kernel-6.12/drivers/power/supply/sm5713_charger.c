@@ -97,10 +97,13 @@ struct sm5713_charger {
 
 static int sm5713_ac_get_temp(struct thermal_zone_device *tz, int *temp)
 {
+	struct sm5713_charger *chg = thermal_zone_device_priv(tz);
 	struct power_supply *bat;
 	union power_supply_propval val;
 
 	*temp = 25000;
+	if (chg && READ_ONCE(chg->suspended))
+		return 0;
 	bat = power_supply_get_by_name("battery");
 	if (bat) {
 		if (!power_supply_get_property(bat, POWER_SUPPLY_PROP_TEMP, &val))
@@ -186,11 +189,15 @@ static void sm5713_chg_limit_work(struct work_struct *work)
 		container_of(to_delayed_work(work), struct sm5713_charger,
 			     limit_work);
 
+	if (READ_ONCE(chg->suspended))
+		return;
+
 	mutex_lock(&chg->lock);
-	__sm5713_chg_update_limit(chg);
+	if (!READ_ONCE(chg->suspended))
+		__sm5713_chg_update_limit(chg);
 	mutex_unlock(&chg->lock);
 
-	if (!chg->suspended)
+	if (!READ_ONCE(chg->suspended))
 		schedule_delayed_work(&chg->limit_work,
 				      SM5713_CHG_CABLE_PERIOD);
 }
@@ -330,7 +337,14 @@ static void sm5713_chg_cable_work(struct work_struct *work)
 	bool prev_inhibit, prev_vbus, prev_charging, changed;
 	int prev_usb_type;
 
+	if (READ_ONCE(chg->suspended))
+		return;
+
 	mutex_lock(&chg->lock);
+	if (READ_ONCE(chg->suspended)) {
+		mutex_unlock(&chg->lock);
+		return;
+	}
 
 	prev_vbus = chg->vbus;
 	prev_charging = chg->charging;
@@ -467,7 +481,7 @@ static void sm5713_chg_cable_work(struct work_struct *work)
 		}
 	}
 
-	if (chg->suspended)
+	if (READ_ONCE(chg->suspended))
 		return;
 
 	schedule_delayed_work(&chg->cable_work, SM5713_CHG_CABLE_PERIOD);
@@ -479,7 +493,7 @@ static void sm5713_chg_wdt_work(struct work_struct *work)
 		container_of(to_delayed_work(work), struct sm5713_charger,
 			     wdt_work);
 
-	if (chg->suspended)
+	if (READ_ONCE(chg->suspended))
 		return;
 
 	sm5713_chg_kick_watchdog(chg);
@@ -621,6 +635,10 @@ static int sm5713_chg_get_property(struct power_supply *psy,
 	int ret = 0;
 
 	mutex_lock(&chg->lock);
+	if (READ_ONCE(chg->suspended)) {
+		ret = -EAGAIN;
+		goto out;
+	}
 	if (sm5713_chg_refresh(chg)) {
 		ret = -EIO;
 		goto out;
@@ -947,12 +965,33 @@ static int sm5713_chg_probe(struct i2c_client *client)
 	return 0;
 }
 
+static int sm5713_chg_prepare(struct device *dev)
+{
+	struct sm5713_charger *chg = dev_get_drvdata(dev);
+
+	WRITE_ONCE(chg->suspended, true);
+	cancel_delayed_work_sync(&chg->wdt_work);
+	cancel_delayed_work_sync(&chg->cable_work);
+	cancel_delayed_work_sync(&chg->limit_work);
+	return 0;
+}
+
+static void sm5713_chg_complete(struct device *dev)
+{
+	struct sm5713_charger *chg = dev_get_drvdata(dev);
+
+	WRITE_ONCE(chg->suspended, false);
+	schedule_delayed_work(&chg->wdt_work, SM5713_CHG_WDT_PERIOD);
+	schedule_delayed_work(&chg->cable_work, 0);
+	schedule_delayed_work(&chg->limit_work, SM5713_CHG_CABLE_PERIOD);
+}
+
 static int sm5713_chg_suspend(struct device *dev)
 {
 	struct sm5713_charger *chg = dev_get_drvdata(dev);
 	u32 val;
 
-	chg->suspended = true;
+	WRITE_ONCE(chg->suspended, true);
 	cancel_delayed_work_sync(&chg->wdt_work);
 	cancel_delayed_work_sync(&chg->cable_work);
 	cancel_delayed_work_sync(&chg->limit_work);
@@ -961,8 +1000,9 @@ static int sm5713_chg_suspend(struct device *dev)
 	if (!sm5713_chg_read(chg, SM5713_CHG_WDTCNTL, &val)) {
 		chg->wdtcntl_saved = val;
 		chg->wdtcntl_saved_valid = true;
-		sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
-				       SM5713_CHG_WDTCNTL_EN, 0);
+		if (val & SM5713_CHG_WDTCNTL_EN)
+			sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
+					       SM5713_CHG_WDTCNTL_EN, 0);
 	}
 	mutex_unlock(&chg->lock);
 
@@ -973,26 +1013,24 @@ static int sm5713_chg_resume(struct device *dev)
 {
 	struct sm5713_charger *chg = dev_get_drvdata(dev);
 
-	chg->suspended = false;
-
 	mutex_lock(&chg->lock);
 	if (chg->wdtcntl_saved_valid) {
-		sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
-				       SM5713_CHG_WDTCNTL_EN,
-				       chg->wdtcntl_saved &
-				       SM5713_CHG_WDTCNTL_EN);
+		if (chg->wdtcntl_saved & SM5713_CHG_WDTCNTL_EN)
+			sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
+					       SM5713_CHG_WDTCNTL_EN,
+					       SM5713_CHG_WDTCNTL_EN);
 		chg->wdtcntl_saved_valid = false;
 	}
 	mutex_unlock(&chg->lock);
 
-	schedule_delayed_work(&chg->wdt_work, SM5713_CHG_WDT_PERIOD);
-	schedule_delayed_work(&chg->limit_work, SM5713_CHG_CABLE_PERIOD);
-
 	return 0;
 }
 
-static DEFINE_SIMPLE_DEV_PM_OPS(sm5713_chg_pm_ops, sm5713_chg_suspend,
-				sm5713_chg_resume);
+static const struct dev_pm_ops sm5713_chg_pm_ops = {
+	.prepare = sm5713_chg_prepare,
+	.complete = sm5713_chg_complete,
+	SET_SYSTEM_SLEEP_PM_OPS(sm5713_chg_suspend, sm5713_chg_resume)
+};
 
 static void sm5713_chg_remove(struct i2c_client *client)
 {

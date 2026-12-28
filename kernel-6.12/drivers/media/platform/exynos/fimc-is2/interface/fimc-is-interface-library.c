@@ -21,6 +21,7 @@
 
 #include "fimc-is-interface-library.h"
 #include "fimc-is-interface-vra.h"
+#include "fimc-is-scs.h"
 #include "../fimc-is-device-ischain.h"
 #include "fimc-is-vender.h"
 
@@ -1039,7 +1040,7 @@ static __nocfi void fimc_is_lib_timer_cb(struct timer_list *t)
 	struct fimc_is_lib_timer *lt = from_timer(lt, t, timer);
 
 	if (lt->func)
-		lt->func(lt->data);
+		FIMC_SCS_CALL(lt->func, lt->data);
 }
 
 int fimc_is_timer_create(void **timer, ulong expires,
@@ -1287,15 +1288,15 @@ static __nocfi irqreturn_t  fimc_is_general_interrupt_isr (int irq, void *data)
 
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	intr_handler->intr_func();
+	FIMC_SCS_CALL(intr_handler->intr_func);
 	fpsimd_put();
 #else
-	intr_handler->intr_func();
+	FIMC_SCS_CALL(intr_handler->intr_func);
 #endif
 	return IRQ_HANDLED;
 }
 
-static int fimc_is_register_general_interrupt(struct general_intr_handler info)
+int fimc_is_register_general_interrupt(struct general_intr_handler info)
 {
 	struct fimc_is_lib_support *lib = &gPtr_lib_support;
 	int ret = 0;
@@ -1335,7 +1336,7 @@ static int fimc_is_register_general_interrupt(struct general_intr_handler info)
 	return ret;
 }
 
-static int fimc_is_unregister_general_interrupt(struct general_intr_handler info)
+int fimc_is_unregister_general_interrupt(struct general_intr_handler info)
 {
 	struct fimc_is_lib_support *lib = &gPtr_lib_support;
 
@@ -1605,10 +1606,10 @@ static __nocfi void lib_task_work(struct kthread_work *work)
 
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	cur_work->func(cur_work->params);
+	FIMC_SCS_CALL(cur_work->func, cur_work->params);
 	fpsimd_put();
 #else
-	cur_work->func(cur_work->params);
+	FIMC_SCS_CALL(cur_work->func, cur_work->params);
 #endif
 }
 
@@ -2029,7 +2030,7 @@ static void fimc_is_get_fd_data_nfd(u32 instance,
 		nfd_data->frame_count, nfd_data->face_num);
 }
 
-static void fimc_is_get_fd_data(u32 instance,
+void fimc_is_get_fd_data(u32 instance,
 	struct fd_info *face_data,
 	struct fd_rectangle *fd_in_size)
 {
@@ -2056,7 +2057,7 @@ static void fimc_is_get_fd_data(u32 instance,
 
 }
 
-static void fimc_is_get_hybrid_fd_data(u32 instance,
+void fimc_is_get_hybrid_fd_data(u32 instance,
 	struct fd_info *face_data,
 	struct fd_rectangle *fd_in_size)
 {
@@ -2150,99 +2151,99 @@ void fimc_is_get_binary_version(char **buf, unsigned int type, unsigned int hint
 
 void set_os_system_funcs(os_system_func_t *funcs)
 {
-	funcs[0] = (os_system_func_t)fimc_is_log_write_console;
+	funcs[0] = (os_system_func_t)FIMC_SCS_CB(fimc_is_log_write_console);
 
 	funcs[1] = NULL;
 	funcs[2] = NULL;
 
-	funcs[3] = (os_system_func_t)fimc_is_assert;
+	funcs[3] = (os_system_func_t)FIMC_SCS_CB(fimc_is_assert);
 
-	funcs[4] = (os_system_func_t)fimc_is_sema_init;
-	funcs[5] = (os_system_func_t)fimc_is_sema_finish;
-	funcs[6] = (os_system_func_t)fimc_is_sema_up;
-	funcs[7] = (os_system_func_t)fimc_is_sema_down;
+	funcs[4] = (os_system_func_t)FIMC_SCS_CB(fimc_is_sema_init);
+	funcs[5] = (os_system_func_t)FIMC_SCS_CB(fimc_is_sema_finish);
+	funcs[6] = (os_system_func_t)FIMC_SCS_CB(fimc_is_sema_up);
+	funcs[7] = (os_system_func_t)FIMC_SCS_CB(fimc_is_sema_down);
 
-	funcs[8] = (os_system_func_t)fimc_is_mutex_init;
-	funcs[9] = (os_system_func_t)fimc_is_mutex_finish;
-	funcs[10] = (os_system_func_t)fimc_is_mutex_lock;
-	funcs[11] = (os_system_func_t)fimc_is_mutex_tryLock;
-	funcs[12] = (os_system_func_t)fimc_is_mutex_unlock;
+	funcs[8] = (os_system_func_t)FIMC_SCS_CB(fimc_is_mutex_init);
+	funcs[9] = (os_system_func_t)FIMC_SCS_CB(fimc_is_mutex_finish);
+	funcs[10] = (os_system_func_t)FIMC_SCS_CB(fimc_is_mutex_lock);
+	funcs[11] = (os_system_func_t)FIMC_SCS_CB(fimc_is_mutex_tryLock);
+	funcs[12] = (os_system_func_t)FIMC_SCS_CB(fimc_is_mutex_unlock);
 
-	funcs[13] = (os_system_func_t)fimc_is_timer_create;
-	funcs[14] = (os_system_func_t)fimc_is_timer_delete;
-	funcs[15] = (os_system_func_t)fimc_is_timer_reset;
-	funcs[16] = (os_system_func_t)fimc_is_timer_query;
-	funcs[17] = (os_system_func_t)fimc_is_timer_enable;
-	funcs[18] = (os_system_func_t)fimc_is_timer_disable;
+	funcs[13] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_create);
+	funcs[14] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_delete);
+	funcs[15] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_reset);
+	funcs[16] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_query);
+	funcs[17] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_enable);
+	funcs[18] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_disable);
 
-	funcs[19] = (os_system_func_t)fimc_is_register_interrupt;
-	funcs[20] = (os_system_func_t)fimc_is_unregister_interrupt;
-	funcs[21] = (os_system_func_t)fimc_is_enable_interrupt;
-	funcs[22] = (os_system_func_t)fimc_is_disable_interrupt;
-	funcs[23] = (os_system_func_t)fimc_is_clear_interrupt;
+	funcs[19] = (os_system_func_t)FIMC_SCS_CB(fimc_is_register_interrupt);
+	funcs[20] = (os_system_func_t)FIMC_SCS_CB(fimc_is_unregister_interrupt);
+	funcs[21] = (os_system_func_t)FIMC_SCS_CB(fimc_is_enable_interrupt);
+	funcs[22] = (os_system_func_t)FIMC_SCS_CB(fimc_is_disable_interrupt);
+	funcs[23] = (os_system_func_t)FIMC_SCS_CB(fimc_is_clear_interrupt);
 
-	funcs[24] = (os_system_func_t)fimc_is_svc_spin_lock_save;
-	funcs[25] = (os_system_func_t)fimc_is_svc_spin_unlock_restore;
-	funcs[26] = (os_system_func_t)get_random_int;
-	funcs[27] = (os_system_func_t)fimc_is_add_task;
+	funcs[24] = (os_system_func_t)FIMC_SCS_CB(fimc_is_svc_spin_lock_save);
+	funcs[25] = (os_system_func_t)FIMC_SCS_CB(fimc_is_svc_spin_unlock_restore);
+	funcs[26] = (os_system_func_t)FIMC_SCS_CB(get_random_u32);
+	funcs[27] = (os_system_func_t)FIMC_SCS_CB(fimc_is_add_task);
 
-	funcs[28] = (os_system_func_t)fimc_is_get_usec;
-	funcs[29] = (os_system_func_t)fimc_is_log_write;
+	funcs[28] = (os_system_func_t)FIMC_SCS_CB(fimc_is_get_usec);
+	funcs[29] = (os_system_func_t)FIMC_SCS_CB(fimc_is_log_write);
 
-	funcs[30] = (os_system_func_t)fimc_is_dva_dma_taaisp;
-	funcs[31] = (os_system_func_t)fimc_is_kva_dma_taaisp;
-	funcs[32] = (os_system_func_t)fimc_is_sleep;
-	funcs[33] = (os_system_func_t)fimc_is_inv_dma_taaisp;
-	funcs[34] = (os_system_func_t)fimc_is_alloc_dma_taaisp;
-	funcs[35] = (os_system_func_t)fimc_is_free_dma_taaisp;
+	funcs[30] = (os_system_func_t)FIMC_SCS_CB(fimc_is_dva_dma_taaisp);
+	funcs[31] = (os_system_func_t)FIMC_SCS_CB(fimc_is_kva_dma_taaisp);
+	funcs[32] = (os_system_func_t)FIMC_SCS_CB(fimc_is_sleep);
+	funcs[33] = (os_system_func_t)FIMC_SCS_CB(fimc_is_inv_dma_taaisp);
+	funcs[34] = (os_system_func_t)FIMC_SCS_CB(fimc_is_alloc_dma_taaisp);
+	funcs[35] = (os_system_func_t)FIMC_SCS_CB(fimc_is_free_dma_taaisp);
 
-	funcs[36] = (os_system_func_t)fimc_is_spin_lock_init;
-	funcs[37] = (os_system_func_t)fimc_is_spin_lock_finish;
-	funcs[38] = (os_system_func_t)fimc_is_spin_lock;
-	funcs[39] = (os_system_func_t)fimc_is_spin_unlock;
-	funcs[40] = (os_system_func_t)fimc_is_spin_lock_irq;
-	funcs[41] = (os_system_func_t)fimc_is_spin_unlock_irq;
-	funcs[42] = (os_system_func_t)fimc_is_spin_lock_irqsave;
-	funcs[43] = (os_system_func_t)fimc_is_spin_unlock_irqrestore;
+	funcs[36] = (os_system_func_t)FIMC_SCS_CB(fimc_is_spin_lock_init);
+	funcs[37] = (os_system_func_t)FIMC_SCS_CB(fimc_is_spin_lock_finish);
+	funcs[38] = (os_system_func_t)FIMC_SCS_CB(fimc_is_spin_lock);
+	funcs[39] = (os_system_func_t)FIMC_SCS_CB(fimc_is_spin_unlock);
+	funcs[40] = (os_system_func_t)FIMC_SCS_CB(fimc_is_spin_lock_irq);
+	funcs[41] = (os_system_func_t)FIMC_SCS_CB(fimc_is_spin_unlock_irq);
+	funcs[42] = (os_system_func_t)FIMC_SCS_CB(fimc_is_spin_lock_irqsave);
+	funcs[43] = (os_system_func_t)FIMC_SCS_CB(fimc_is_spin_unlock_irqrestore);
 	funcs[44] = NULL;
 	funcs[45] = NULL;
-	funcs[46] = (os_system_func_t)get_reg_addr;
+	funcs[46] = (os_system_func_t)FIMC_SCS_CB(get_reg_addr);
 
-	funcs[47] = (os_system_func_t)fimc_is_lib_in_irq;
-	funcs[48] = (os_system_func_t)fimc_is_lib_flush_task_handler;
+	funcs[47] = (os_system_func_t)FIMC_SCS_CB(fimc_is_lib_in_irq);
+	funcs[48] = (os_system_func_t)FIMC_SCS_CB(fimc_is_lib_flush_task_handler);
 
-	funcs[49] = (os_system_func_t)fimc_is_get_fd_data; /* for FDAE/FDAF */
-	funcs[50] = (os_system_func_t)fimc_is_get_hybrid_fd_data; /* for FDAE/FDAF */
+	funcs[49] = (os_system_func_t)FIMC_SCS_CB(fimc_is_get_fd_data); /* for FDAE/FDAF */
+	funcs[50] = (os_system_func_t)FIMC_SCS_CB(fimc_is_get_hybrid_fd_data); /* for FDAE/FDAF */
 
-	funcs[60] = (os_system_func_t)fimc_is_dva_dma_tnr;
-	funcs[61] = (os_system_func_t)fimc_is_kva_dma_tnr;
-	funcs[62] = (os_system_func_t)fimc_is_inv_dma_tnr;
-	funcs[63] = (os_system_func_t)fimc_is_alloc_dma_tnr;
-	funcs[64] = (os_system_func_t)fimc_is_free_dma_tnr;
-	funcs[65] = (os_system_func_t)fimc_is_dva_dma_medrc;
-	funcs[66] = (os_system_func_t)fimc_is_kva_dma_medrc;
-	funcs[67] = (os_system_func_t)fimc_is_inv_dma_medrc;
-	funcs[68] = (os_system_func_t)fimc_is_alloc_dma_medrc;
-	funcs[69] = (os_system_func_t)fimc_is_free_dma_medrc;
+	funcs[60] = (os_system_func_t)FIMC_SCS_CB(fimc_is_dva_dma_tnr);
+	funcs[61] = (os_system_func_t)FIMC_SCS_CB(fimc_is_kva_dma_tnr);
+	funcs[62] = (os_system_func_t)FIMC_SCS_CB(fimc_is_inv_dma_tnr);
+	funcs[63] = (os_system_func_t)FIMC_SCS_CB(fimc_is_alloc_dma_tnr);
+	funcs[64] = (os_system_func_t)FIMC_SCS_CB(fimc_is_free_dma_tnr);
+	funcs[65] = (os_system_func_t)FIMC_SCS_CB(fimc_is_dva_dma_medrc);
+	funcs[66] = (os_system_func_t)FIMC_SCS_CB(fimc_is_kva_dma_medrc);
+	funcs[67] = (os_system_func_t)FIMC_SCS_CB(fimc_is_inv_dma_medrc);
+	funcs[68] = (os_system_func_t)FIMC_SCS_CB(fimc_is_alloc_dma_medrc);
+	funcs[69] = (os_system_func_t)FIMC_SCS_CB(fimc_is_free_dma_medrc);
 
-	funcs[91] = (os_system_func_t)fimc_is_get_binary_version;
+	funcs[91] = (os_system_func_t)FIMC_SCS_CB(fimc_is_get_binary_version);
 
 	/* TODO: re-odering function table */
-	funcs[99] = (os_system_func_t)fimc_is_event_write;
+	funcs[99] = (os_system_func_t)FIMC_SCS_CB(fimc_is_event_write);
 }
 
 #ifdef USE_RTA_BINARY
 void set_os_system_funcs_for_rta(os_system_func_t *funcs)
 {
 	/* Index 0 => log, assert */
-	funcs[0] = (os_system_func_t)fimc_is_log_write;
-	funcs[1] = (os_system_func_t)fimc_is_log_write_console;
-	funcs[2] = (os_system_func_t)fimc_is_assert;
+	funcs[0] = (os_system_func_t)FIMC_SCS_CB(fimc_is_log_write);
+	funcs[1] = (os_system_func_t)FIMC_SCS_CB(fimc_is_log_write_console);
+	funcs[2] = (os_system_func_t)FIMC_SCS_CB(fimc_is_assert);
 
 #if defined(CONFIG_SAMSUNG_PRODUCT_SHIP)
 	funcs[9] = NULL;
 #else
-	funcs[9] = (os_system_func_t)fimc_is_fwrite;
+	funcs[9] = (os_system_func_t)FIMC_SCS_CB(fimc_is_fwrite);
 #endif
 
 	/* Index 10 => memory : alloc/free */
@@ -2252,38 +2253,38 @@ void set_os_system_funcs_for_rta(os_system_func_t *funcs)
 	/* Index 20 => memory : misc */
 
 	/* Index 30 => interrupt */
-	funcs[30] = (os_system_func_t)fimc_is_register_general_interrupt;
-	funcs[31] = (os_system_func_t)fimc_is_unregister_general_interrupt;
+	funcs[30] = (os_system_func_t)FIMC_SCS_CB(fimc_is_register_general_interrupt);
+	funcs[31] = (os_system_func_t)FIMC_SCS_CB(fimc_is_unregister_general_interrupt);
 
 	/* Index 40 => task */
-	funcs[40] = (os_system_func_t)fimc_is_add_task_rta;
+	funcs[40] = (os_system_func_t)FIMC_SCS_CB(fimc_is_add_task_rta);
 
 	/* Index 50 => timer, delay, sleep */
-	funcs[50] = (os_system_func_t)fimc_is_timer_create;
-	funcs[51] = (os_system_func_t)fimc_is_timer_delete;
-	funcs[52] = (os_system_func_t)fimc_is_timer_reset;
-	funcs[53] = (os_system_func_t)fimc_is_timer_query;
-	funcs[54] = (os_system_func_t)fimc_is_timer_enable;
-	funcs[55] = (os_system_func_t)fimc_is_timer_disable;
-	funcs[56] = (os_system_func_t)fimc_is_udelay;
-	funcs[57] = (os_system_func_t)fimc_is_usleep;
-	funcs[58] = (os_system_func_t)fimc_is_sleep;
+	funcs[50] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_create);
+	funcs[51] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_delete);
+	funcs[52] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_reset);
+	funcs[53] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_query);
+	funcs[54] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_enable);
+	funcs[55] = (os_system_func_t)FIMC_SCS_CB(fimc_is_timer_disable);
+	funcs[56] = (os_system_func_t)FIMC_SCS_CB(fimc_is_udelay);
+	funcs[57] = (os_system_func_t)FIMC_SCS_CB(fimc_is_usleep);
+	funcs[58] = (os_system_func_t)FIMC_SCS_CB(fimc_is_sleep);
 
 	/* Index 60 => locking : semaphore */
-	funcs[60] = (os_system_func_t)fimc_is_sema_init;
-	funcs[61] = (os_system_func_t)fimc_is_sema_finish;
-	funcs[62] = (os_system_func_t)fimc_is_sema_up;
-	funcs[63] = (os_system_func_t)fimc_is_sema_down;
+	funcs[60] = (os_system_func_t)FIMC_SCS_CB(fimc_is_sema_init);
+	funcs[61] = (os_system_func_t)FIMC_SCS_CB(fimc_is_sema_finish);
+	funcs[62] = (os_system_func_t)FIMC_SCS_CB(fimc_is_sema_up);
+	funcs[63] = (os_system_func_t)FIMC_SCS_CB(fimc_is_sema_down);
 
 	/* Index 70 => locking : mutex */
 
 	/* Index 80 => locking : spinlock */
-	funcs[80] = (os_system_func_t)fimc_is_svc_spin_lock_save_rta;
-	funcs[81] = (os_system_func_t)fimc_is_svc_spin_unlock_restore_rta;
+	funcs[80] = (os_system_func_t)FIMC_SCS_CB(fimc_is_svc_spin_lock_save_rta);
+	funcs[81] = (os_system_func_t)FIMC_SCS_CB(fimc_is_svc_spin_unlock_restore_rta);
 
 	/* Index 90 => misc */
-	funcs[90] = (os_system_func_t)fimc_is_get_usec;
-	funcs[91] = (os_system_func_t)fimc_is_get_binary_version;
+	funcs[90] = (os_system_func_t)FIMC_SCS_CB(fimc_is_get_usec);
+	funcs[91] = (os_system_func_t)FIMC_SCS_CB(fimc_is_get_binary_version);
 }
 #endif
 
@@ -2591,10 +2592,10 @@ __nocfi int fimc_is_load_ddk_bin(int loadType)
 	/* call start_up function for DDK binary */
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	((start_up_func_t)lib_isp)((void **)os_system_funcs);
+	FIMC_SCS_CALL((start_up_func_t)lib_isp, (void **)os_system_funcs);
 	fpsimd_put();
 #else
-	((start_up_func_t)lib_isp)((void **)os_system_funcs);
+	FIMC_SCS_CALL((start_up_func_t)lib_isp, (void **)os_system_funcs);
 #endif
 	return 0;
 
@@ -2766,10 +2767,10 @@ __nocfi int fimc_is_load_rta_bin(int loadType)
 	/* call start_up function for RTA binary */
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	((rta_start_up_func_t)lib_rta)(NULL, (void **)os_system_funcs);
+	FIMC_SCS_CALL((rta_start_up_func_t)lib_rta, NULL, (void **)os_system_funcs);
 	fpsimd_put();
 #else
-	((rta_start_up_func_t)lib_rta)(NULL, (void **)os_system_funcs);
+	FIMC_SCS_CALL((rta_start_up_func_t)lib_rta, NULL, (void **)os_system_funcs);
 #endif
 #endif
 

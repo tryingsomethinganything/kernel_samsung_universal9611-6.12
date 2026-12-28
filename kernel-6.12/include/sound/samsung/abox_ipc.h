@@ -295,8 +295,8 @@ struct IPC_SYSTEM_MSG {
 	int param2;
 	int param3;
 	union {
-		int param_s32[0];
-		unsigned long long param_u64[0];
+		int param_s32[740 / sizeof(int)];
+		unsigned long long param_u64[740 / sizeof(unsigned long long)];
 		char param_bundle[740];
 	} bundle;
 };
@@ -305,7 +305,7 @@ struct ABOX_LOG_BUFFER {
 	unsigned int index_writer;
 	unsigned int index_reader;
 	unsigned int size;
-	char buffer[0];
+	char buffer[];
 };
 
 struct ABOX_COMPONENT_CONTROL {

@@ -22,6 +22,35 @@
 #include "abox.h"
 #include "abox_bt.h"
 
+static DEFINE_MUTEX(abox_bt_ops_lock);
+static const struct abox_bt_scsc_ops *abox_bt_scsc_ops;
+static struct device *abox_bt_dev;
+
+static int abox_bt_iommu_map(struct device *dev, phys_addr_t paddr, size_t size);
+static void abox_bt_iommu_unmap(struct device *dev, size_t size);
+
+void abox_bt_register_scsc_ops(const struct abox_bt_scsc_ops *ops)
+{
+	mutex_lock(&abox_bt_ops_lock);
+	abox_bt_scsc_ops = ops;
+	if (abox_bt_dev && ops && ops->register_dev)
+		ops->register_dev(abox_bt_dev, abox_bt_iommu_map, abox_bt_iommu_unmap);
+	mutex_unlock(&abox_bt_ops_lock);
+}
+EXPORT_SYMBOL_GPL(abox_bt_register_scsc_ops);
+
+void abox_bt_unregister_scsc_ops(const struct abox_bt_scsc_ops *ops)
+{
+	mutex_lock(&abox_bt_ops_lock);
+	if (abox_bt_scsc_ops == ops) {
+		if (abox_bt_dev && ops && ops->unregister_dev)
+			ops->unregister_dev(abox_bt_dev);
+		abox_bt_scsc_ops = NULL;
+	}
+	mutex_unlock(&abox_bt_ops_lock);
+}
+EXPORT_SYMBOL_GPL(abox_bt_unregister_scsc_ops);
+
 static int abox_bt_sco_get(struct snd_kcontrol *kcontrol,
 		struct snd_ctl_elem_value *ucontrol)
 {
@@ -95,18 +124,30 @@ static const struct snd_soc_component_driver abox_bt_cmpnt = {
 
 unsigned int abox_bt_get_rate(struct device *dev)
 {
+	unsigned int rate = 0;
+
 	dev_dbg(dev, "%s\n", __func__);
 
-	return scsc_bt_audio_get_rate(0);
+	mutex_lock(&abox_bt_ops_lock);
+	if (abox_bt_scsc_ops && abox_bt_scsc_ops->get_rate)
+		rate = abox_bt_scsc_ops->get_rate(0);
+	mutex_unlock(&abox_bt_ops_lock);
+
+	return rate;
 }
 
 unsigned int abox_bt_get_buf_iova(struct device *dev, int stream)
 {
 	struct abox_bt_data *data = dev_get_drvdata(dev);
 	bool tx = (stream == SNDRV_PCM_STREAM_PLAYBACK);
-	phys_addr_t paddr_buf = scsc_bt_audio_get_paddr_buf(tx);
+	phys_addr_t paddr_buf = 0;
 
 	dev_dbg(dev, "%s\n", __func__);
+
+	mutex_lock(&abox_bt_ops_lock);
+	if (abox_bt_scsc_ops && abox_bt_scsc_ops->get_paddr_buf)
+		paddr_buf = abox_bt_scsc_ops->get_paddr_buf(tx);
+	mutex_unlock(&abox_bt_ops_lock);
 
 	if (paddr_buf && data->paddr_bt)
 		return IOVA_BLUETOOTH + (paddr_buf - data->paddr_bt);
@@ -177,8 +218,14 @@ static int samsung_abox_bt_probe(struct platform_device *pdev)
 	}
 	abox_iommu_map(dev_abox, res->start, res->start, resource_size(res), 0);
 
-	ret = scsc_bt_audio_register(dev, abox_bt_iommu_map,
-			abox_bt_iommu_unmap);
+	mutex_lock(&abox_bt_ops_lock);
+	abox_bt_dev = dev;
+	if (abox_bt_scsc_ops && abox_bt_scsc_ops->register_dev)
+		ret = abox_bt_scsc_ops->register_dev(dev, abox_bt_iommu_map,
+				abox_bt_iommu_unmap);
+	else
+		ret = 0;
+	mutex_unlock(&abox_bt_ops_lock);
 	if (ret < 0)
 		return -EPROBE_DEFER;
 
@@ -199,7 +246,12 @@ static void samsung_abox_bt_remove(struct platform_device *pdev)
 
 	dev_dbg(dev, "%s\n", __func__);
 
-	scsc_bt_audio_unregister(dev);
+	mutex_lock(&abox_bt_ops_lock);
+	if (abox_bt_scsc_ops && abox_bt_scsc_ops->unregister_dev)
+		abox_bt_scsc_ops->unregister_dev(dev);
+	if (abox_bt_dev == dev)
+		abox_bt_dev = NULL;
+	mutex_unlock(&abox_bt_ops_lock);
 }
 
 static const struct of_device_id samsung_abox_bt_match[] = {

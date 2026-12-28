@@ -11,6 +11,7 @@
 #include <linux/debugfs.h>
 #include <linux/module.h>
 #include <linux/iommu.h>
+#include <linux/of.h>
 #include <linux/of_reserved_mem.h>
 #include <linux/uaccess.h>
 #include <linux/delay.h>
@@ -520,6 +521,17 @@ int chub_dbg_init(struct contexthub_ipc_info *chub)
 
 	struct device *dev;
 	struct device *sensor_dev = NULL;
+
+	if (!chub_rmem) {
+		struct device_node *rmem_np = of_find_compatible_node(NULL, NULL, "exynos,chub_rmem");
+
+		if (rmem_np) {
+			chub_rmem = of_reserved_mem_lookup(rmem_np);
+			of_node_put(rmem_np);
+			if (chub_rmem)
+				p_dbg_dump = phys_to_virt(chub_rmem->base);
+		}
+	}
 
 	if (!chub_rmem || !chub)
 		return -EINVAL;

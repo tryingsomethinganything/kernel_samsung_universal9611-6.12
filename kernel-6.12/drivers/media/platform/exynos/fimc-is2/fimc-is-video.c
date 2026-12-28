@@ -419,13 +419,13 @@ static void fimc_is_set_plane_size(struct fimc_is_frame_cfg *frame,
 	unsigned int num_planes)
 {
 	u32 plane;
-	u32 width[FIMC_IS_MAX_PLANES];
+	u32 width[FIMC_IS_MAX_PLANES] = { 0 };
 	u32 image_planes = num_planes - NUM_OF_META_PLANE;
 
 	FIMC_BUG_VOID(!frame);
 	FIMC_BUG_VOID(!frame->format);
 
-	for (plane = 0; plane < FIMC_IS_MAX_PLANES; ++plane)
+	for (plane = 0; plane < VIDEO_MAX_PLANES; ++plane)
 		width[plane] = max(frame->width * frame->format->bitsperpixel[plane] / BITS_PER_BYTE,
 					frame->bytesperline[plane]);
 

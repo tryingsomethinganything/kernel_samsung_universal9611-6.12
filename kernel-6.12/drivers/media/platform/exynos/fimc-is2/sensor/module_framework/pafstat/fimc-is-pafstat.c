@@ -18,6 +18,7 @@
 
 #include "fimc-is-config.h"
 #include "fimc-is-pafstat.h"
+#include "../../../interface/fimc-is-scs.h"
 #include "fimc-is-hw-pafstat.h"
 #include "fimc-is-interface-library.h"
 
@@ -285,10 +286,10 @@ static __nocfi void pafstat_worker_fwin_stat(struct work_struct *work)
 		case VC_STAT_TYPE_PAFSTAT_FLOATING:
 #ifdef ENABLE_FPSIMD_FOR_USER
 			fpsimd_get();
-			pa->notifier(pa->type, *(unsigned int *)&sensor->fcount, pa->data);
+			FIMC_SCS_CALL(pa->notifier, pa->type, *(unsigned int *)&sensor->fcount, pa->data);
 			fpsimd_put();
 #else
-			pa->notifier(pa->type, *(unsigned int *)&sensor->fcount, pa->data);
+			FIMC_SCS_CALL(pa->notifier, pa->type, *(unsigned int *)&sensor->fcount, pa->data);
 #endif
 			break;			
 		default:
@@ -560,10 +561,10 @@ __nocfi void pafstat_notify(struct v4l2_subdev *subdev, unsigned int type, void 
 			case VC_STAT_TYPE_PAFSTAT_STATIC:
 #ifdef ENABLE_FPSIMD_FOR_USER
 				fpsimd_get();
-				pa->notifier(pa->type, *(unsigned int *)data, pa->data);
+				FIMC_SCS_CALL(pa->notifier, pa->type, *(unsigned int *)data, pa->data);
 				fpsimd_put();
 #else
-				pa->notifier(pa->type, *(unsigned int *)&sensor->fcount, pa->data);
+				FIMC_SCS_CALL(pa->notifier, pa->type, *(unsigned int *)&sensor->fcount, pa->data);
 #endif
 				break;
 			default:

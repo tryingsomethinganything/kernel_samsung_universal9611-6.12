@@ -51,6 +51,7 @@ int richtek_spm_read(void *buf, int size)
 	struct IPC_ERAP_MSG *erap_msg = &msg.msg.erap;
 	struct abox_data *aboxdata = abox_get_abox_data();
 
+	memset(&msg, 0, sizeof(msg));
 	ipc_dbg("size = %d", size);
 
 	abox_request_cpu_gear(&data->pdev_abox->dev, aboxdata,
@@ -96,6 +97,7 @@ int richtek_spm_write(const void *buf, int size)
 	struct IPC_ERAP_MSG *erap_msg = &msg.msg.erap;
 	struct abox_data *aboxdata = abox_get_abox_data();
 
+	memset(&msg, 0, sizeof(msg));
 	ipc_dbg("size = %d", size);
 
 	abox_request_cpu_gear(&data->pdev_abox->dev, aboxdata,

@@ -2396,6 +2396,15 @@ int scsc_bt_audio_unregister(struct scsc_bt_audio_driver *driver)
 }
 EXPORT_SYMBOL(scsc_bt_audio_unregister);
 
+#ifndef CONFIG_SOC_EXYNOS7885
+static const struct abox_bt_scsc_ops scsc_bt_abox_ops = {
+	.get_paddr_buf	= scsc_bt_audio_get_paddr_buf,
+	.get_rate	= scsc_bt_audio_get_rate,
+	.register_dev	= scsc_bt_audio_register,
+	.unregister_dev	= scsc_bt_audio_unregister,
+};
+#endif
+
 /******* Module entry/exit point ********/
 static int __init scsc_bt_module_init(void)
 {
@@ -2577,6 +2586,9 @@ static int __init scsc_bt_module_init(void)
 			   ant_service.device, common_service.class);
 #endif
 	scsc_bt_qos_init();
+#ifndef CONFIG_SOC_EXYNOS7885
+	abox_bt_register_scsc_ops(&scsc_bt_abox_ops);
+#endif
 
 	return 0;
 
@@ -2613,6 +2625,9 @@ static void __exit scsc_bt_module_exit(void)
 #endif
 
 	slsi_kic_bt_ops_unregister(&scsc_bt_kic_ops);
+#ifndef CONFIG_SOC_EXYNOS7885
+	abox_bt_unregister_scsc_ops(&scsc_bt_abox_ops);
+#endif
 
 	/* Register with MX manager */
 	scsc_mx_module_unregister_client_module(&bt_driver);

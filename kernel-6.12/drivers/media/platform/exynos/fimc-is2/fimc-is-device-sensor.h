@@ -41,7 +41,7 @@ struct fimc_is_device_ischain;
 #define CSIS_NOTIFY_LINE		8
 
 #define SENSOR_MAX_ENUM			4 /* 4 modules(2 rear, 2 front) for same csis */
-#define ACTUATOR_MAX_ENUM		3
+#define ACTUATOR_MAX_ENUM		6
 #define SENSOR_DEFAULT_FRAMERATE	30
 
 #define SENSOR_MODE_MASK		0xFFFF0000

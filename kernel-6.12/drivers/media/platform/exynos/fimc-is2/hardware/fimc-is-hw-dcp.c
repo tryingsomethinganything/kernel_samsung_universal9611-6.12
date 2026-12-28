@@ -39,10 +39,10 @@ static int fimc_is_hw_dcp_open(struct fimc_is_hw_ip *hw_ip, u32 instance,
 	hw_dcp = (struct fimc_is_hw_dcp *)hw_ip->priv_info;
 #ifdef ENABLE_FPSIMD_FOR_USER
 	fpsimd_get();
-	ret = get_lib_func(LIB_FUNC_DCP, (void **)&hw_dcp->lib_func);
+	ret = (int)FIMC_SCS_CALL(get_lib_func, LIB_FUNC_DCP, (void **)&hw_dcp->lib_func);
 	fpsimd_put();
 #else
-	ret = get_lib_func(LIB_FUNC_DCP, (void **)&hw_dcp->lib_func);
+	ret = (int)FIMC_SCS_CALL(get_lib_func, LIB_FUNC_DCP, (void **)&hw_dcp->lib_func);
 #endif
 
 	if (!hw_dcp->lib_func) {
