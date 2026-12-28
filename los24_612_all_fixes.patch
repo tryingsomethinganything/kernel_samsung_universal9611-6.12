@@ -69,14 +69,176 @@
  static int sm5713_muic_probe(struct i2c_client *client)
 --- a/kernel-6.12/drivers/power/supply/sm5713_charger.c
 +++ b/kernel-6.12/drivers/power/supply/sm5713_charger.c
-@@ -986,6 +986,7 @@
+@@ -97,10 +97,13 @@
+ 
+ static int sm5713_ac_get_temp(struct thermal_zone_device *tz, int *temp)
+ {
++	struct sm5713_charger *chg = thermal_zone_device_priv(tz);
+ 	struct power_supply *bat;
+ 	union power_supply_propval val;
+ 
+ 	*temp = 25000;
++	if (chg && READ_ONCE(chg->suspended))
++		return 0;
+ 	bat = power_supply_get_by_name("battery");
+ 	if (bat) {
+ 		if (!power_supply_get_property(bat, POWER_SUPPLY_PROP_TEMP, &val))
+@@ -186,11 +189,15 @@
+ 		container_of(to_delayed_work(work), struct sm5713_charger,
+ 			     limit_work);
+ 
+-	mutex_lock(&chg->lock);
+-	__sm5713_chg_update_limit(chg);
+-	mutex_unlock(&chg->lock);
+-
+-	if (!chg->suspended)
++	if (READ_ONCE(chg->suspended))
++		return;
++
++	mutex_lock(&chg->lock);
++	if (!READ_ONCE(chg->suspended))
++		__sm5713_chg_update_limit(chg);
++	mutex_unlock(&chg->lock);
++
++	if (!READ_ONCE(chg->suspended))
+ 		schedule_delayed_work(&chg->limit_work,
+ 				      SM5713_CHG_CABLE_PERIOD);
+ }
+@@ -330,7 +337,14 @@
+ 	bool prev_inhibit, prev_vbus, prev_charging, changed;
+ 	int prev_usb_type;
+ 
+-	mutex_lock(&chg->lock);
++	if (READ_ONCE(chg->suspended))
++		return;
++
++	mutex_lock(&chg->lock);
++	if (READ_ONCE(chg->suspended)) {
++		mutex_unlock(&chg->lock);
++		return;
++	}
+ 
+ 	prev_vbus = chg->vbus;
+ 	prev_charging = chg->charging;
+@@ -467,7 +481,7 @@
+ 		}
+ 	}
+ 
+-	if (chg->suspended)
++	if (READ_ONCE(chg->suspended))
+ 		return;
+ 
+ 	schedule_delayed_work(&chg->cable_work, SM5713_CHG_CABLE_PERIOD);
+@@ -479,7 +493,7 @@
+ 		container_of(to_delayed_work(work), struct sm5713_charger,
+ 			     wdt_work);
+ 
+-	if (chg->suspended)
++	if (READ_ONCE(chg->suspended))
+ 		return;
+ 
+ 	sm5713_chg_kick_watchdog(chg);
+@@ -621,6 +635,10 @@
+ 	int ret = 0;
+ 
+ 	mutex_lock(&chg->lock);
++	if (READ_ONCE(chg->suspended)) {
++		ret = -EAGAIN;
++		goto out;
++	}
+ 	if (sm5713_chg_refresh(chg)) {
+ 		ret = -EIO;
+ 		goto out;
+@@ -947,22 +965,44 @@
+ 	return 0;
+ }
+ 
+-static int sm5713_chg_suspend(struct device *dev)
++static int sm5713_chg_prepare(struct device *dev)
+ {
+ 	struct sm5713_charger *chg = dev_get_drvdata(dev);
+-	u32 val;
+-
+-	chg->suspended = true;
++
++	WRITE_ONCE(chg->suspended, true);
+ 	cancel_delayed_work_sync(&chg->wdt_work);
+ 	cancel_delayed_work_sync(&chg->cable_work);
+ 	cancel_delayed_work_sync(&chg->limit_work);
++	return 0;
++}
++
++static void sm5713_chg_complete(struct device *dev)
++{
++	struct sm5713_charger *chg = dev_get_drvdata(dev);
++
++	WRITE_ONCE(chg->suspended, false);
++	schedule_delayed_work(&chg->wdt_work, SM5713_CHG_WDT_PERIOD);
++	schedule_delayed_work(&chg->cable_work, 0);
++	schedule_delayed_work(&chg->limit_work, SM5713_CHG_CABLE_PERIOD);
++}
++
++static int sm5713_chg_suspend(struct device *dev)
++{
++	struct sm5713_charger *chg = dev_get_drvdata(dev);
++	u32 val;
++
++	WRITE_ONCE(chg->suspended, true);
++	cancel_delayed_work_sync(&chg->wdt_work);
++	cancel_delayed_work_sync(&chg->cable_work);
++	cancel_delayed_work_sync(&chg->limit_work);
+ 
+ 	mutex_lock(&chg->lock);
+ 	if (!sm5713_chg_read(chg, SM5713_CHG_WDTCNTL, &val)) {
+ 		chg->wdtcntl_saved = val;
+ 		chg->wdtcntl_saved_valid = true;
+-		sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
+-				       SM5713_CHG_WDTCNTL_EN, 0);
++		if (val & SM5713_CHG_WDTCNTL_EN)
++			sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
++					       SM5713_CHG_WDTCNTL_EN, 0);
+ 	}
  	mutex_unlock(&chg->lock);
  
- 	schedule_delayed_work(&chg->wdt_work, SM5713_CHG_WDT_PERIOD);
-+	schedule_delayed_work(&chg->cable_work, 0);
- 	schedule_delayed_work(&chg->limit_work, SM5713_CHG_CABLE_PERIOD);
+@@ -973,26 +1013,24 @@
+ {
+ 	struct sm5713_charger *chg = dev_get_drvdata(dev);
  
- 	return 0;
+-	chg->suspended = false;
+-
+ 	mutex_lock(&chg->lock);
+ 	if (chg->wdtcntl_saved_valid) {
+-		sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
+-				       SM5713_CHG_WDTCNTL_EN,
+-				       chg->wdtcntl_saved &
+-				       SM5713_CHG_WDTCNTL_EN);
++		if (chg->wdtcntl_saved & SM5713_CHG_WDTCNTL_EN)
++			sm5713_chg_update_bits(chg, SM5713_CHG_WDTCNTL,
++					       SM5713_CHG_WDTCNTL_EN,
++					       SM5713_CHG_WDTCNTL_EN);
+ 		chg->wdtcntl_saved_valid = false;
+ 	}
+ 	mutex_unlock(&chg->lock);
+ 
+-	schedule_delayed_work(&chg->wdt_work, SM5713_CHG_WDT_PERIOD);
+-	schedule_delayed_work(&chg->limit_work, SM5713_CHG_CABLE_PERIOD);
+-
+-	return 0;
+-}
+-
+-static DEFINE_SIMPLE_DEV_PM_OPS(sm5713_chg_pm_ops, sm5713_chg_suspend,
+-				sm5713_chg_resume);
++	return 0;
++}
++
++static const struct dev_pm_ops sm5713_chg_pm_ops = {
++	.prepare = sm5713_chg_prepare,
++	.complete = sm5713_chg_complete,
++	SET_SYSTEM_SLEEP_PM_OPS(sm5713_chg_suspend, sm5713_chg_resume)
++};
+ 
+ static void sm5713_chg_remove(struct i2c_client *client)
+ {
 --- a/kernel-6.12/drivers/input/touchscreen/melfas_mss100.c
 +++ b/kernel-6.12/drivers/input/touchscreen/melfas_mss100.c
 @@ -233,12 +233,12 @@
@@ -263,246 +425,252 @@
  module_param(cpd_enabled, bool, 0644);
  static unsigned int cpd_residency_us = 3000;
  module_param(cpd_residency_us, uint, 0644);
---- a/kernel-6.12/drivers/base/power/main.c
-+++ b/kernel-6.12/drivers/base/power/main.c
-@@ -34,6 +34,10 @@
- #include <linux/cpufreq.h>
- #include <linux/devfreq.h>
- #include <linux/timer.h>
-+#include <linux/delay.h>
-+#include <linux/io.h>
-+#include <linux/moduleparam.h>
-+#include <linux/spinlock.h>
- #include <linux/wakeup_reason.h>
- #include <linux/sec_debug_built.h>
+--- a/kernel-6.12/drivers/thermal/samsung/exynos9610_tmu.c
++++ b/kernel-6.12/drivers/thermal/samsung/exynos9610_tmu.c
+@@ -6,6 +6,7 @@
+ #include <linux/debugfs.h>
+ #include <linux/io.h>
+ #include <linux/module.h>
++#include <linux/mutex.h>
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/thermal.h>
+@@ -55,6 +56,8 @@
+ 	unsigned long isp_cdev_state;
+ 	struct thermal_cooling_device *isp_cdev;
+ 	struct work_struct hotplug_work;
++	struct mutex lock;
++	bool suspended;
+ 	bool big_hotplug_target;
+ 	bool big_hotplugged_out;
+ };
+@@ -144,6 +147,16 @@
+ 	int hottest = INT_MIN;
+ 	int a, b, c;
  
-@@ -477,6 +481,110 @@
- 		  usecs / USEC_PER_MSEC, usecs % USEC_PER_MSEC);
- }
- 
-+#define PM_BREAD_PHYS		0xf9d90000UL
-+#define PM_BREAD_SIZE		0x80000UL
-+#define PM_BREAD_MAX_DATA	0x70000U
-+#define PM_BREAD_SIG		0x43474244U
-+
-+static int pm_stop_at;
-+module_param(pm_stop_at, int, 0644);
-+static int pm_delay_at;
-+module_param(pm_delay_at, int, 0644);
-+static int pm_delay_ms = 1000;
-+module_param(pm_delay_ms, int, 0644);
-+static int pm_skip_cpu_df;
-+module_param(pm_skip_cpu_df, int, 0644);
-+static char pm_skip_name[64];
-+module_param_string(pm_skip_name, pm_skip_name, sizeof(pm_skip_name), 0644);
-+static int pm_cb_idx;
-+
-+static void __iomem *pm_bread_base;
-+static u32 pm_bread_pos;
-+static DEFINE_RAW_SPINLOCK(pm_bread_lock);
-+
-+static void pm_bread_write_locked(const char *s, int len)
-+{
-+	u32 padded, i;
-+
-+	if (!pm_bread_base || len <= 0)
-+		return;
-+	padded = (u32)((len + 3) & ~3);
-+	if (pm_bread_pos + padded > PM_BREAD_MAX_DATA)
-+		return;
-+	for (i = 0; i < padded; i += 4) {
-+		u32 w = 0, j;
-+
-+		for (j = 0; j < 4; j++) {
-+			u32 idx = i + j;
-+			u8 c = ' ';
-+
-+			if (idx < (u32)len)
-+				c = (u8)s[idx];
-+			if (c == '\n' && idx != padded - 1)
-+				c = ' ';
-+			if (idx == padded - 1 && s[len - 1] == '\n')
-+				c = '\n';
-+			w |= ((u32)c) << (j * 8);
-+		}
-+		writel(w, pm_bread_base + 12 + pm_bread_pos);
-+		pm_bread_pos += 4;
-+	}
-+	writel(PM_BREAD_SIG, pm_bread_base + 0);
-+	writel(pm_bread_pos, pm_bread_base + 4);
-+	writel(pm_bread_pos, pm_bread_base + 8);
-+	dsb(sy);
-+}
-+
-+static void pm_bread_reset(void)
-+{
-+	static const char hdr1[] = "====12.123456\n";
-+	static const char hdr2[] = "=== DPM START ===\n";
-+	unsigned long flags;
-+
-+	pm_cb_idx = 0;
-+	if (!pm_bread_base)
-+		pm_bread_base = ioremap(PM_BREAD_PHYS, PM_BREAD_SIZE);
-+	if (!pm_bread_base)
-+		return;
-+	raw_spin_lock_irqsave(&pm_bread_lock, flags);
-+	pm_bread_pos = 0;
-+	writel(PM_BREAD_SIG, pm_bread_base + 0);
-+	writel(0, pm_bread_base + 4);
-+	writel(0, pm_bread_base + 8);
-+	dsb(sy);
-+	pm_bread_write_locked(hdr1, (int)sizeof(hdr1) - 1);
-+	pm_bread_write_locked(hdr2, (int)sizeof(hdr2) - 1);
-+	raw_spin_unlock_irqrestore(&pm_bread_lock, flags);
-+}
-+
-+static void pm_bread_msg(const char *fmt, ...)
-+{
-+	char buf[160];
-+	va_list args;
-+	unsigned long flags;
-+	int n;
-+
-+	if (!pm_bread_base)
-+		return;
-+	va_start(args, fmt);
-+	n = vsnprintf(buf, sizeof(buf), fmt, args);
-+	va_end(args);
-+	if (n <= 0)
-+		return;
-+	if (n >= (int)sizeof(buf)) {
-+		n = (int)sizeof(buf) - 1;
-+		buf[n - 1] = '\n';
-+	}
-+	raw_spin_lock_irqsave(&pm_bread_lock, flags);
-+	pm_bread_write_locked(buf, n);
-+	raw_spin_unlock_irqrestore(&pm_bread_lock, flags);
-+}
-+
-+static bool pm_should_skip(struct device *dev)
-+{
-+	return pm_skip_name[0] && dev && strstr(dev_name(dev), pm_skip_name);
-+}
-+
- static int dpm_run_callback(pm_callback_t cb, struct device *dev,
- 			    pm_message_t state, const char *info)
- {
-@@ -490,7 +598,27 @@
- 
- 	pm_dev_dbg(dev, state, info);
- 	trace_device_pm_callback_start(dev, info, state.event);
--	error = cb(dev);
-+	{
-+		int _idx = ++pm_cb_idx;
-+		if (pm_skip_name[0] && pm_should_skip(dev)) {
-+			pm_bread_msg("SKIP@%d %s %ps\n", _idx, dev_name(dev), cb);
-+			pr_info("PM_SKIP %d: %s %ps\n", _idx, dev_name(dev), cb);
++	mutex_lock(&tmu->lock);
++	if (READ_ONCE(tmu->suspended)) {
++		mutex_unlock(&tmu->lock);
++		if (zone->n) {
++			*temp = zone->last;
 +			return 0;
 +		}
-+		if (pm_stop_at > 0 && _idx == pm_stop_at) {
-+			pm_bread_msg("STOP@%d %s %ps\n", _idx, dev_name(dev), cb);
-+			pr_info("PM_STOP_AT %d: %s %ps\n", _idx, dev_name(dev), cb);
-+			return -EBUSY;
-+		}
-+		pm_bread_msg(">%d %s%s %s %ps\n", _idx, info ?: "", pm_verb(state.event), dev_name(dev), cb);
-+		error = cb(dev);
-+		pm_bread_msg("<%d %s %d\n", _idx, dev_name(dev), error);
-+		if (pm_delay_at > 0 && _idx == pm_delay_at && pm_delay_ms > 0) {
-+			pr_info("PM_DELAY_AT %d: %s %ps (%d ms)\n", _idx, dev_name(dev), cb, pm_delay_ms);
-+			mdelay(pm_delay_ms);
-+			pr_info("PM_DELAY_DONE %d\n", _idx);
++		return -EAGAIN;
++	}
++
+ 	if (zone->sensor < EXYNOS9610_TMU_SENSOR_MAX) {
+ 		first = zone->sensor;
+ 		last = zone->sensor + 1;
+@@ -171,6 +184,8 @@
+ 
+ 		hottest = max(hottest, temp);
+ 	}
++
++	mutex_unlock(&tmu->lock);
+ 
+ 	if (hottest == INT_MIN)
+ 		return -ENODATA;
+@@ -222,12 +237,19 @@
+ 	for (i = 0; i < ARRAY_SIZE(tmu->trim); i++)
+ 		seq_printf(s, "trim%u %08x\n", i, tmu->trim[i]);
+ 
++	mutex_lock(&tmu->lock);
++	if (READ_ONCE(tmu->suspended)) {
++		mutex_unlock(&tmu->lock);
++		return -EAGAIN;
++	}
++
+ 	for (i = 0x00; i <= 0x1c; i += 4)
+ 		seq_printf(s, "%02x %08x\n", i, readl(tmu->base + i));
+ 	for (i = 0x20; i <= 0x74; i += 4)
+ 		seq_printf(s, "%02x %08x\n", i, readl(tmu->base + i));
+ 	for (i = 0x440; i <= 0x448; i += 4)
+ 		seq_printf(s, "%03x %08x\n", i, readl(tmu->base + i));
++	mutex_unlock(&tmu->lock);
+ 
+ 	return 0;
+ }
+@@ -267,6 +289,7 @@
+ 	writel(ctrl, tmu->base + EXYNOS9610_TMU_REG_CONTROL);
+ 
+ 	tmu->dev = dev;
++	mutex_init(&tmu->lock);
+ 	INIT_WORK(&tmu->hotplug_work, exynos9610_tmu_hotplug_work);
+ 	platform_set_drvdata(pdev, tmu);
+ 
+@@ -316,10 +339,15 @@
+ 	struct exynos9610_tmu *tmu = dev_get_drvdata(dev);
+ 	u32 ctrl;
+ 
+-	ctrl = readl(tmu->base + EXYNOS9610_TMU_REG_CONTROL);
+-	ctrl &= ~EXYNOS9610_TMU_CORE_EN;
+-	writel(ctrl, tmu->base + EXYNOS9610_TMU_REG_CONTROL);
+-	clk_disable(tmu->clk);
++	mutex_lock(&tmu->lock);
++	if (!tmu->suspended) {
++		WRITE_ONCE(tmu->suspended, true);
++		ctrl = readl(tmu->base + EXYNOS9610_TMU_REG_CONTROL);
++		ctrl &= ~EXYNOS9610_TMU_CORE_EN;
++		writel(ctrl, tmu->base + EXYNOS9610_TMU_REG_CONTROL);
++		clk_disable(tmu->clk);
++	}
++	mutex_unlock(&tmu->lock);
+ 	return 0;
+ }
+ 
+@@ -327,15 +355,20 @@
+ {
+ 	struct exynos9610_tmu *tmu = dev_get_drvdata(dev);
+ 	u32 ctrl;
+-	int ret;
+-
+-	ret = clk_enable(tmu->clk);
+-	if (ret)
+-		return ret;
+-	ctrl = readl(tmu->base + EXYNOS9610_TMU_REG_CONTROL);
+-	ctrl |= EXYNOS9610_TMU_CORE_EN;
+-	writel(ctrl, tmu->base + EXYNOS9610_TMU_REG_CONTROL);
+-	return 0;
++	int ret = 0;
++
++	mutex_lock(&tmu->lock);
++	if (tmu->suspended) {
++		ret = clk_enable(tmu->clk);
++		if (!ret) {
++			ctrl = readl(tmu->base + EXYNOS9610_TMU_REG_CONTROL);
++			ctrl |= EXYNOS9610_TMU_CORE_EN;
++			writel(ctrl, tmu->base + EXYNOS9610_TMU_REG_CONTROL);
++			WRITE_ONCE(tmu->suspended, false);
 +		}
 +	}
- 	trace_device_pm_callback_end(dev, error);
- 	suspend_report_result(dev, cb, error);
++	mutex_unlock(&tmu->lock);
++	return ret;
+ }
  
-@@ -1113,7 +1241,9 @@
+ static DEFINE_SIMPLE_DEV_PM_OPS(exynos9610_tmu_pm_ops,
+--- a/kernel-6.12/drivers/power/supply/sm5713_fuelgauge.c
++++ b/kernel-6.12/drivers/power/supply/sm5713_fuelgauge.c
+@@ -4,6 +4,7 @@
+ #include <linux/i2c.h>
+ #include <linux/iio/consumer.h>
+ #include <linux/module.h>
++#include <linux/pm.h>
+ #include <linux/power_supply.h>
+ #include <linux/regmap.h>
+ #include <linux/sysfs.h>
+@@ -38,6 +39,9 @@
+ 	int charge_full_design_uah;
+ 	int voltage_max_design_uv;
+ 	int voltage_min_design_uv;
++	bool suspended;
++	int last_temp;
++	int last_soc;
+ };
  
- 	if (callback) {
- 		pm_dev_dbg(dev, state, info);
-+		pm_bread_msg(">comp %s %ps\n", dev_name(dev), callback);
- 		callback(dev);
-+		pm_bread_msg("<comp %s\n", dev_name(dev));
+ static int sm5713_fg_scale(u32 raw)
+@@ -61,6 +65,7 @@
+ 
+ 	*decipercent = FIELD_GET(SM5713_FG_SOC_INT, reg) * 10;
+ 	*decipercent += (FIELD_GET(SM5713_FG_SOC_FRAC, reg) * 10) / 256;
++	fg->last_soc = *decipercent;
+ 
+ 	return 0;
+ }
+@@ -105,8 +110,14 @@
+ 	unsigned int reg;
+ 	int adc, ret;
+ 
++	if (READ_ONCE(fg->suspended)) {
++		*decidegc = fg->last_temp;
++		return 0;
++	}
++
+ 	if (fg->thm_chan && iio_read_channel_raw(fg->thm_chan, &adc) >= 0) {
+ 		*decidegc = sm5713_fg_adc_to_temp(adc);
++		fg->last_temp = *decidegc;
+ 		return 0;
  	}
  
- 	device_unlock(dev);
-@@ -1176,6 +1306,7 @@
- {
- 	dpm_resume(state);
- 	dpm_complete(state);
-+	pm_bread_msg("=== DPM RES_END ===\n");
+@@ -117,6 +128,7 @@
+ 	*decidegc = DIV_ROUND_CLOSEST(FIELD_GET(SM5713_FG_TEMP_DATA, reg) * 10, 16);
+ 	if (reg & SM5713_FG_SIGN)
+ 		*decidegc = -*decidegc;
++	fg->last_temp = *decidegc;
+ 
+ 	return 0;
  }
- EXPORT_SYMBOL_GPL(dpm_resume_end);
- 
-@@ -1554,6 +1685,7 @@
- 		dpm_resume_early(resume_event(state));
- 
- out:
-+	pm_bread_msg("=== DPM SUSP_END err=%d ===\n", error);
- 	dpm_show_time(starttime, state, error, "end");
- 	return error;
- }
-@@ -1576,7 +1708,9 @@
- 	calltime = initcall_debug_start(dev, cb);
- 
- 	trace_device_pm_callback_start(dev, info, state.event);
-+	pm_bread_msg(">leg %s%s %ps\n", info ?: "", dev_name(dev), cb);
- 	error = cb(dev, state);
-+	pm_bread_msg("<leg %s %d\n", dev_name(dev), error);
- 	trace_device_pm_callback_end(dev, error);
- 	suspend_report_result(dev, cb, error);
- 
-@@ -1762,8 +1896,24 @@
- 	trace_suspend_resume(TPS("dpm_suspend"), state.event, true);
- 	might_sleep();
- 
--	devfreq_suspend();
--	cpufreq_suspend();
-+	if (pm_delay_at == -1 && pm_delay_ms > 0) {
-+		pr_info("PM_DELAY_AT -1: after dpm_prepare (%d ms)\n", pm_delay_ms);
-+		mdelay(pm_delay_ms);
-+		pr_info("PM_DELAY_DONE -1\n");
-+	}
-+	if (!(pm_skip_cpu_df & 1))
-+		devfreq_suspend();
-+	else
-+		pr_info("PM_SKIP devfreq_suspend\n");
-+	if (!(pm_skip_cpu_df & 2))
-+		cpufreq_suspend();
-+	else
-+		pr_info("PM_SKIP cpufreq_suspend\n");
-+	if (pm_delay_at == -2 && pm_delay_ms > 0) {
-+		pr_info("PM_DELAY_AT -2: after devfreq/cpufreq (%d ms)\n", pm_delay_ms);
-+		mdelay(pm_delay_ms);
-+		pr_info("PM_DELAY_DONE -2\n");
-+	}
- 
- 	pm_transition = state;
- 	async_error = 0;
-@@ -1850,8 +2000,16 @@
- 	if (!callback && dev->driver && dev->driver->pm)
- 		callback = dev->driver->pm->prepare;
- 
--	if (callback)
--		ret = callback(dev);
-+	if (callback) {
-+		if (pm_skip_name[0] && pm_should_skip(dev)) {
-+			pm_bread_msg("SKIP_PREP %s %ps\n", dev_name(dev), callback);
-+			pr_info("PM_SKIP_PREP: %s %ps\n", dev_name(dev), callback);
-+		} else {
-+			pm_bread_msg(">prep %s %ps\n", dev_name(dev), callback);
-+			ret = callback(dev);
-+			pm_bread_msg("<prep %s %d\n", dev_name(dev), ret);
+@@ -168,6 +180,31 @@
+ 	unsigned int reg;
+ 	int value;
+ 	int ret;
++
++	if (READ_ONCE(fg->suspended)) {
++		switch (psp) {
++		case POWER_SUPPLY_PROP_TEMP:
++			val->intval = fg->last_temp;
++			return 0;
++		case POWER_SUPPLY_PROP_CAPACITY:
++			val->intval = clamp(fg->last_soc / 10, 0, 100);
++			return 0;
++		case POWER_SUPPLY_PROP_PRESENT:
++			val->intval = 1;
++			return 0;
++		case POWER_SUPPLY_PROP_TECHNOLOGY:
++			val->intval = POWER_SUPPLY_TECHNOLOGY_LION;
++			return 0;
++		case POWER_SUPPLY_PROP_STATUS:
++			val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
++			return 0;
++		case POWER_SUPPLY_PROP_HEALTH:
++			val->intval = POWER_SUPPLY_HEALTH_GOOD;
++			return 0;
++		default:
++			return -EAGAIN;
 +		}
 +	}
  
- unlock:
- 	device_unlock(dev);
-@@ -1958,6 +2116,7 @@
- 	ktime_t starttime = ktime_get();
- 	int error;
+ 	switch (psp) {
+ 	case POWER_SUPPLY_PROP_STATUS:
+@@ -401,6 +438,9 @@
+ 	fg->charge_full_design_uah = 6000000;
+ 	fg->voltage_max_design_uv = 4400000;
+ 	fg->voltage_min_design_uv = 3400000;
++	fg->last_temp = 250;
++	fg->last_soc = 500;
++	i2c_set_clientdata(client, fg);
  
-+	pm_bread_reset();
- 	error = dpm_prepare(state);
- 	if (error)
- 		dpm_save_failed_step(SUSPEND_PREPARE);
+ 	psy_cfg.drv_data = fg;
+ 	psy_cfg.fwnode = dev_fwnode(dev);
+@@ -440,9 +480,32 @@
+ };
+ MODULE_DEVICE_TABLE(i2c, sm5713_fg_i2c_id);
+ 
++static int sm5713_fg_prepare(struct device *dev)
++{
++	struct sm5713_fg *fg = dev_get_drvdata(dev);
++
++	if (fg)
++		WRITE_ONCE(fg->suspended, true);
++	return 0;
++}
++
++static void sm5713_fg_complete(struct device *dev)
++{
++	struct sm5713_fg *fg = dev_get_drvdata(dev);
++
++	if (fg)
++		WRITE_ONCE(fg->suspended, false);
++}
++
++static const struct dev_pm_ops sm5713_fg_pm_ops = {
++	.prepare = sm5713_fg_prepare,
++	.complete = sm5713_fg_complete,
++};
++
+ static struct i2c_driver sm5713_fg_driver = {
+ 	.driver = {
+ 		.name		= "sm5713-fuelgauge",
++		.pm		= pm_ptr(&sm5713_fg_pm_ops),
+ 		.of_match_table	= sm5713_fg_of_match,
+ 	},
+ 	.probe		= sm5713_fg_probe,
