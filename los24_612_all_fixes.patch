@@ -9,7 +9,6 @@
  CONFIG_KEYBOARD_GPIO=y
  CONFIG_INPUT_TOUCHSCREEN=y
  CONFIG_TOUCHSCREEN_MELFAS_MSS100=m
-
 --- a/kernel-6.12/drivers/power/supply/sm5713_muic.c
 +++ b/kernel-6.12/drivers/power/supply/sm5713_muic.c
 @@ -25,6 +25,7 @@
@@ -68,7 +67,6 @@
  };
  
  static int sm5713_muic_probe(struct i2c_client *client)
-
 --- a/kernel-6.12/drivers/power/supply/sm5713_charger.c
 +++ b/kernel-6.12/drivers/power/supply/sm5713_charger.c
 @@ -986,6 +986,7 @@
@@ -79,7 +77,6 @@
  	schedule_delayed_work(&chg->limit_work, SM5713_CHG_CABLE_PERIOD);
  
  	return 0;
-
 --- a/kernel-6.12/drivers/input/touchscreen/melfas_mss100.c
 +++ b/kernel-6.12/drivers/input/touchscreen/melfas_mss100.c
 @@ -233,12 +233,12 @@
@@ -191,7 +188,6 @@
  			enable_irq(ts->client->irq);
  	}
  	complete_all(&ts->resume_done);
-
 --- a/kernel-6.12/drivers/phy/samsung/phy-exynos5-usbdrd.c
 +++ b/kernel-6.12/drivers/phy/samsung/phy-exynos5-usbdrd.c
 @@ -1045,33 +1045,45 @@
@@ -249,7 +245,6 @@
  	.owner		= THIS_MODULE,
  };
  
-
 --- a/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
 +++ b/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
 @@ -40,13 +40,13 @@
@@ -268,20 +263,20 @@
  module_param(cpd_enabled, bool, 0644);
  static unsigned int cpd_residency_us = 3000;
  module_param(cpd_residency_us, uint, 0644);
-
 --- a/kernel-6.12/drivers/base/power/main.c
 +++ b/kernel-6.12/drivers/base/power/main.c
-@@ -34,6 +34,9 @@
+@@ -34,6 +34,10 @@
  #include <linux/cpufreq.h>
  #include <linux/devfreq.h>
  #include <linux/timer.h>
++#include <linux/delay.h>
 +#include <linux/io.h>
 +#include <linux/moduleparam.h>
 +#include <linux/spinlock.h>
  #include <linux/wakeup_reason.h>
  #include <linux/sec_debug_built.h>
  
-@@ -477,6 +480,97 @@
+@@ -477,6 +481,110 @@
  		  usecs / USEC_PER_MSEC, usecs % USEC_PER_MSEC);
  }
  
@@ -292,6 +287,14 @@
 +
 +static int pm_stop_at;
 +module_param(pm_stop_at, int, 0644);
++static int pm_delay_at;
++module_param(pm_delay_at, int, 0644);
++static int pm_delay_ms = 1000;
++module_param(pm_delay_ms, int, 0644);
++static int pm_skip_cpu_df;
++module_param(pm_skip_cpu_df, int, 0644);
++static char pm_skip_name[64];
++module_param_string(pm_skip_name, pm_skip_name, sizeof(pm_skip_name), 0644);
 +static int pm_cb_idx;
 +
 +static void __iomem *pm_bread_base;
@@ -376,16 +379,26 @@
 +	raw_spin_unlock_irqrestore(&pm_bread_lock, flags);
 +}
 +
++static bool pm_should_skip(struct device *dev)
++{
++	return pm_skip_name[0] && dev && strstr(dev_name(dev), pm_skip_name);
++}
++
  static int dpm_run_callback(pm_callback_t cb, struct device *dev,
  			    pm_message_t state, const char *info)
  {
-@@ -490,7 +584,17 @@
+@@ -490,7 +598,27 @@
  
  	pm_dev_dbg(dev, state, info);
  	trace_device_pm_callback_start(dev, info, state.event);
 -	error = cb(dev);
 +	{
 +		int _idx = ++pm_cb_idx;
++		if (pm_skip_name[0] && pm_should_skip(dev)) {
++			pm_bread_msg("SKIP@%d %s %ps\n", _idx, dev_name(dev), cb);
++			pr_info("PM_SKIP %d: %s %ps\n", _idx, dev_name(dev), cb);
++			return 0;
++		}
 +		if (pm_stop_at > 0 && _idx == pm_stop_at) {
 +			pm_bread_msg("STOP@%d %s %ps\n", _idx, dev_name(dev), cb);
 +			pr_info("PM_STOP_AT %d: %s %ps\n", _idx, dev_name(dev), cb);
@@ -394,11 +407,16 @@
 +		pm_bread_msg(">%d %s%s %s %ps\n", _idx, info ?: "", pm_verb(state.event), dev_name(dev), cb);
 +		error = cb(dev);
 +		pm_bread_msg("<%d %s %d\n", _idx, dev_name(dev), error);
++		if (pm_delay_at > 0 && _idx == pm_delay_at && pm_delay_ms > 0) {
++			pr_info("PM_DELAY_AT %d: %s %ps (%d ms)\n", _idx, dev_name(dev), cb, pm_delay_ms);
++			mdelay(pm_delay_ms);
++			pr_info("PM_DELAY_DONE %d\n", _idx);
++		}
 +	}
  	trace_device_pm_callback_end(dev, error);
  	suspend_report_result(dev, cb, error);
  
-@@ -1113,7 +1217,9 @@
+@@ -1113,7 +1241,9 @@
  
  	if (callback) {
  		pm_dev_dbg(dev, state, info);
@@ -408,7 +426,7 @@
  	}
  
  	device_unlock(dev);
-@@ -1176,6 +1282,7 @@
+@@ -1176,6 +1306,7 @@
  {
  	dpm_resume(state);
  	dpm_complete(state);
@@ -416,7 +434,7 @@
  }
  EXPORT_SYMBOL_GPL(dpm_resume_end);
  
-@@ -1554,6 +1661,7 @@
+@@ -1554,6 +1685,7 @@
  		dpm_resume_early(resume_event(state));
  
  out:
@@ -424,7 +442,7 @@
  	dpm_show_time(starttime, state, error, "end");
  	return error;
  }
-@@ -1576,7 +1684,9 @@
+@@ -1576,7 +1708,9 @@
  	calltime = initcall_debug_start(dev, cb);
  
  	trace_device_pm_callback_start(dev, info, state.event);
@@ -434,20 +452,53 @@
  	trace_device_pm_callback_end(dev, error);
  	suspend_report_result(dev, cb, error);
  
-@@ -1850,8 +1960,11 @@
+@@ -1762,8 +1896,24 @@
+ 	trace_suspend_resume(TPS("dpm_suspend"), state.event, true);
+ 	might_sleep();
+ 
+-	devfreq_suspend();
+-	cpufreq_suspend();
++	if (pm_delay_at == -1 && pm_delay_ms > 0) {
++		pr_info("PM_DELAY_AT -1: after dpm_prepare (%d ms)\n", pm_delay_ms);
++		mdelay(pm_delay_ms);
++		pr_info("PM_DELAY_DONE -1\n");
++	}
++	if (!(pm_skip_cpu_df & 1))
++		devfreq_suspend();
++	else
++		pr_info("PM_SKIP devfreq_suspend\n");
++	if (!(pm_skip_cpu_df & 2))
++		cpufreq_suspend();
++	else
++		pr_info("PM_SKIP cpufreq_suspend\n");
++	if (pm_delay_at == -2 && pm_delay_ms > 0) {
++		pr_info("PM_DELAY_AT -2: after devfreq/cpufreq (%d ms)\n", pm_delay_ms);
++		mdelay(pm_delay_ms);
++		pr_info("PM_DELAY_DONE -2\n");
++	}
+ 
+ 	pm_transition = state;
+ 	async_error = 0;
+@@ -1850,8 +2000,16 @@
  	if (!callback && dev->driver && dev->driver->pm)
  		callback = dev->driver->pm->prepare;
  
 -	if (callback)
+-		ret = callback(dev);
 +	if (callback) {
-+		pm_bread_msg(">prep %s %ps\n", dev_name(dev), callback);
- 		ret = callback(dev);
-+		pm_bread_msg("<prep %s %d\n", dev_name(dev), ret);
++		if (pm_skip_name[0] && pm_should_skip(dev)) {
++			pm_bread_msg("SKIP_PREP %s %ps\n", dev_name(dev), callback);
++			pr_info("PM_SKIP_PREP: %s %ps\n", dev_name(dev), callback);
++		} else {
++			pm_bread_msg(">prep %s %ps\n", dev_name(dev), callback);
++			ret = callback(dev);
++			pm_bread_msg("<prep %s %d\n", dev_name(dev), ret);
++		}
 +	}
  
  unlock:
  	device_unlock(dev);
-@@ -1958,6 +2071,7 @@
+@@ -1958,6 +2116,7 @@
  	ktime_t starttime = ktime_get();
  	int error;
  
