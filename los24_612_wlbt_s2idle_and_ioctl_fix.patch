@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ryu <ryu@local>
+Date: Mon, 28 Dec 2026 22:30:00 +0530
+Subject: [PATCH] scsc: enable WLBT wakeup IRQs for s2idle and wire ndo_siocdevprivate
+
+1. drivers/misc/samsung/scsc/platform_mif_9610.c:
+   In [s2idle], suspend_device_irqs() masks IRQs without enable_irq_wake().
+   Enable wakeup on MBOX (irq 51) and WDOG (irq 53) in
+   platform_mif_register_irq() and disable in platform_mif_unregister_irq()
+   so incoming Wi-Fi packets wake the AP immediately instead of timing out
+   the WLBT FW watchdog (0x2a02).
+
+2. drivers/net/wireless/scsc/netif.c:
+   Linux 5.15+ routes SIOCDEVPRIVATE to .ndo_siocdevprivate instead of
+   .ndo_do_ioctl. Wire .ndo_siocdevprivate accepting SIOCDEVPRIVATE + 2
+   and SIOCDEVPRIVATE + 1 so wpa_supplicant SETSUSPENDMODE, BTCOEXMODE,
+   and RXFILTER-* stop failing with -EOPNOTSUPP.
+
+Signed-off-by: ryu <ryu@local>
+---
+diff --git a/kernel-6.12/drivers/misc/samsung/scsc/platform_mif_9610.c b/kernel-6.12/drivers/misc/samsung/scsc/platform_mif_9610.c
+--- a/kernel-6.12/drivers/misc/samsung/scsc/platform_mif_9610.c
++++ b/kernel-6.12/drivers/misc/samsung/scsc/platform_mif_9610.c
+@@ -910,12 +910,23 @@
+ 	return platform->reset_failed;
+ }
+ 
++static bool wlbt_mbox_wake_enabled;
++static bool wlbt_wdog_wake_enabled;
++
+ static void platform_mif_unregister_irq(struct platform_mif *platform)
+ {
+ 	SCSC_TAG_INFO_DEV(PLAT_MIF, platform->dev, "Unregistering IRQs\n");
+ 
++	if (wlbt_mbox_wake_enabled) {
++		disable_irq_wake(platform->wlbt_irq[PLATFORM_MIF_MBOX].irq_num);
++		wlbt_mbox_wake_enabled = false;
++	}
+ 	irq_set_affinity_hint(platform->wlbt_irq[PLATFORM_MIF_MBOX].irq_num, NULL);
+ 	devm_free_irq(platform->dev, platform->wlbt_irq[PLATFORM_MIF_MBOX].irq_num, platform);
++	if (wlbt_wdog_wake_enabled) {
++		disable_irq_wake(platform->wlbt_irq[PLATFORM_MIF_WDOG].irq_num);
++		wlbt_wdog_wake_enabled = false;
++	}
+ 	devm_free_irq(platform->dev, platform->wlbt_irq[PLATFORM_MIF_WDOG].irq_num, platform);
+ 	/* Reset irq_disabled_cnt for WDOG IRQ since the IRQ itself is here unregistered and disabled */
+ 	atomic_set(&platform->wlbt_irq[PLATFORM_MIF_WDOG].irq_disabled_cnt, 0);
+@@ -948,6 +959,14 @@
+ 	}
+ 	if (cpu_possible(1))
+ 		irq_set_affinity_hint(platform->wlbt_irq[PLATFORM_MIF_MBOX].irq_num, cpumask_of(1));
++	if (!wlbt_mbox_wake_enabled) {
++		if (enable_irq_wake(platform->wlbt_irq[PLATFORM_MIF_MBOX].irq_num) == 0)
++			wlbt_mbox_wake_enabled = true;
++		else
++			SCSC_TAG_ERR_DEV(PLAT_MIF, platform->dev,
++				"Failed to enable wakeup on MBOX irq %d\n",
++				platform->wlbt_irq[PLATFORM_MIF_MBOX].irq_num);
++	}
+ 
+ 	/* Register WDOG irq */
+ 	SCSC_TAG_INFO_DEV(PLAT_MIF, platform->dev, "Registering WDOG irq: %d flag 0x%x\n",
+@@ -961,6 +980,14 @@
+ 		err = -ENODEV;
+ 		return err;
+ 	}
++	if (!wlbt_wdog_wake_enabled) {
++		if (enable_irq_wake(platform->wlbt_irq[PLATFORM_MIF_WDOG].irq_num) == 0)
++			wlbt_wdog_wake_enabled = true;
++		else
++			SCSC_TAG_ERR_DEV(PLAT_MIF, platform->dev,
++				"Failed to enable wakeup on WDOG irq %d\n",
++				platform->wlbt_irq[PLATFORM_MIF_WDOG].irq_num);
++	}
+ 
+ #ifdef CONFIG_SCSC_ENABLE_ALIVE_IRQ
+ 	/* Register ALIVE irq */
+diff --git a/kernel-6.12/drivers/net/wireless/scsc/netif.c b/kernel-6.12/drivers/net/wireless/scsc/netif.c
+--- a/kernel-6.12/drivers/net/wireless/scsc/netif.c
++++ b/kernel-6.12/drivers/net/wireless/scsc/netif.c
+@@ -483,6 +483,21 @@
+ 	return 0;
+ }
+ 
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
++static int slsi_net_siocdevprivate(struct net_device *dev, struct ifreq *rq,
++				   void __user *data, int cmd)
++{
++	SLSI_NET_DBG4(dev, SLSI_NETDEV, "SIOCDEVPRIVATE cmd:0x%.4x\n", cmd);
++
++	if (cmd == SIOCDEVPRIVATE + 2 || cmd == SIOCDEVPRIVATE + 1) {
++		if (!rq->ifr_data)
++			rq->ifr_data = data;
++		return slsi_ioctl(dev, rq, cmd);
++	}
++
++	return -EOPNOTSUPP;
++}
++#else
+ /* This is called after the WE handlers */
+ static int slsi_net_ioctl(struct net_device *dev, struct ifreq *rq, int cmd)
+ {
+@@ -494,6 +509,7 @@
+ 
+ 	return -EOPNOTSUPP;
+ }
++#endif
+ 
+ static struct net_device_stats *slsi_net_get_stats(struct net_device *dev)
+ {
+@@ -1337,7 +1353,11 @@
+ 	.ndo_open         = slsi_net_open,
+ 	.ndo_stop         = slsi_net_stop,
+ 	.ndo_start_xmit   = slsi_net_hw_xmit,
++#if (LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0))
++	.ndo_siocdevprivate = slsi_net_siocdevprivate,
++#else
+ 	.ndo_do_ioctl     = slsi_net_ioctl,
++#endif
+ 	.ndo_tx_timeout   = slsi_net_tx_timeout,
+ 	.ndo_get_stats    = slsi_net_get_stats,
+ 	.ndo_select_queue = slsi_net_select_queue,
