@@ -674,3 +674,90 @@
  		.of_match_table	= sm5713_fg_of_match,
  	},
  	.probe		= sm5713_fg_probe,
+--- a/kernel-6.12/drivers/usb/dwc3/core.h
++++ b/kernel-6.12/drivers/usb/dwc3/core.h
+@@ -1649,6 +1649,7 @@
+ #if IS_ENABLED(CONFIG_USB_DWC3_GADGET) || IS_ENABLED(CONFIG_USB_DWC3_DUAL_ROLE)
+ int dwc3_gadget_init(struct dwc3 *dwc);
+ void dwc3_gadget_exit(struct dwc3 *dwc);
++void dwc3_gadget_role_disconnect(struct dwc3 *dwc);
+ int dwc3_gadget_set_test_mode(struct dwc3 *dwc, int mode);
+ int dwc3_gadget_get_link_state(struct dwc3 *dwc);
+ int dwc3_gadget_set_link_state(struct dwc3 *dwc, enum dwc3_link_state state);
+@@ -1662,6 +1663,8 @@
+ static inline int dwc3_gadget_init(struct dwc3 *dwc)
+ { return 0; }
+ static inline void dwc3_gadget_exit(struct dwc3 *dwc)
++{ }
++static inline void dwc3_gadget_role_disconnect(struct dwc3 *dwc)
+ { }
+ static inline int dwc3_gadget_set_test_mode(struct dwc3 *dwc, int mode)
+ { return 0; }
+--- a/kernel-6.12/drivers/usb/dwc3/gadget.c
++++ b/kernel-6.12/drivers/usb/dwc3/gadget.c
+@@ -4806,6 +4806,28 @@
+ 			  dwc->ep0_trb, dwc->ep0_trb_addr);
+ }
+ 
++void dwc3_gadget_role_disconnect(struct dwc3 *dwc)
++{
++	unsigned long flags;
++
++	spin_lock_irqsave(&dwc->lock, flags);
++	if (dwc->current_dr_role != DWC3_GCTL_PRTCAP_DEVICE || !dwc->gadget) {
++		spin_unlock_irqrestore(&dwc->lock, flags);
++		return;
++	}
++	if (!dwc->connected && dwc->gadget->state == USB_STATE_NOTATTACHED) {
++		spin_unlock_irqrestore(&dwc->lock, flags);
++		return;
++	}
++
++	dwc->connected = false;
++	if (dwc->gadget_driver)
++		dwc3_disconnect_gadget(dwc);
++	dwc->gadget->speed = USB_SPEED_UNKNOWN;
++	usb_gadget_set_state(dwc->gadget, USB_STATE_NOTATTACHED);
++	spin_unlock_irqrestore(&dwc->lock, flags);
++}
++
+ int dwc3_gadget_suspend(struct dwc3 *dwc)
+ {
+ 	unsigned long flags;
+--- a/kernel-6.12/drivers/usb/dwc3/drd.c
++++ b/kernel-6.12/drivers/usb/dwc3/drd.c
+@@ -461,6 +461,7 @@
+ 			mode = DWC3_GCTL_PRTCAP_HOST;
+ 		else
+ 			mode = DWC3_GCTL_PRTCAP_DEVICE;
++		dwc3_gadget_role_disconnect(dwc);
+ 		break;
+ 	}
+ 
+--- a/kernel-6.12/drivers/i2c/busses/i2c-exynos5.c
++++ b/kernel-6.12/drivers/i2c/busses/i2c-exynos5.c
+@@ -331,7 +331,8 @@
+ 				hs_timings ? "HS" : "FS", clkin, i2c->op_clock);
+ 			return -EINVAL;
+ 		}
+-		div = ((clkin / (16 * i2c->op_clock)) - 1);
++		/* Round up divider so actual SCL never exceeds op_clock */
++		div = DIV_ROUND_UP(clkin, 16 * i2c->op_clock) - 1;
+ 		if (div > 0xff)
+ 			div = 0xff;
+ 		i2c_timing_s3 = (readl(reg) & ~0x00ff0000) | (div << 16);
+@@ -1039,11 +1040,13 @@
+ 	if (i2c->variant && i2c->variant->usi_v2)
+ 		writel(0, i2c->regs + HSI2C_USI_CON);
+ 
++	exynos5_i2c_clr_pend_irq(i2c);
++
+ 	ret = exynos5_hsi2c_clock_setup(i2c);
+ 	if (ret)
+ 		goto err_clk;
+ 
+-	exynos5_i2c_init(i2c);
++	exynos5_i2c_reset(i2c);
+ 	clk_disable(i2c->clk);
+ 	clk_disable(i2c->pclk);
+ 	i2c_mark_adapter_resumed(&i2c->adap);
