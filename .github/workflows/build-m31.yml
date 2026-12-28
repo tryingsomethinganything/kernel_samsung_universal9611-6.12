@@ -35,14 +35,14 @@ jobs:
             | tar -xz -C "$RUNNER_TEMP/clang-r536225"
           "$RUNNER_TEMP/clang-r536225/bin/clang" --version
 
-      - name: Apply DT2W panel follower patch
+      - name: Apply DT2W v11 patch
         run: |
-          if [ -f los24_612_dt2w_panel_follower_fix.patch ]; then
-            git apply --check los24_612_dt2w_panel_follower_fix.patch
-            git apply los24_612_dt2w_panel_follower_fix.patch
+          if [ -f los24_612_dt2w_v11_fix.patch ]; then
+            git apply --check los24_612_dt2w_v11_fix.patch
+            git apply los24_612_dt2w_v11_fix.patch
             git diff --stat
           else
-            echo "ERROR: los24_612_dt2w_panel_follower_fix.patch not found in repo root"
+            echo "ERROR: los24_612_dt2w_v11_fix.patch not found in repo root"
             exit 1
           fi
 
