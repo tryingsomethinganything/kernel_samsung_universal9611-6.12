@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ryu <ryu@local>
+Date: Tue, 29 Dec 2026 08:22:00 +0530
+Subject: [PATCH] cpuidle: exynos9610: enable C2 and CPD by default including s2idle
+
+1. Enable c2_enabled and cpd_enabled by default (both were false in the
+   debug build, leaving all 8 CPUs in shallow WFI with cluster power ON).
+2. In exynos9610_enter_c2_s2idle(), pass a future wakeup timestamp
+   (ktime_add_ms(ktime_get(), 60000)) for CL1 (cpu4..7) instead of
+   next = 0, which previously prevented Cluster Power Down (CPD) from
+   ever running during s2idle sleep.
+3. Log cpu_latency_qos_limit() at registration time to diagnose why
+   awake idle governors stayed in WFI when state0 was enabled.
+
+Signed-off-by: ryu <ryu@local>
+---
+diff --git a/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c b/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
+--- a/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
++++ b/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
+@@ -12,6 +12,7 @@
+ #include <linux/moduleparam.h>
+ #include <linux/of.h>
+ #include <linux/of_address.h>
++#include <linux/pm_qos.h>
+ #include <linux/psci.h>
+ #include <linux/reboot.h>
+ #include <linux/slab.h>
+@@ -40,13 +41,13 @@
+ static DEFINE_RAW_SPINLOCK(exynos9610_cpuidle_lock);
+ static bool exynos9610_c2_disabled;
+ 
+-static bool c2_enabled;
++static bool c2_enabled = true;
+ module_param(c2_enabled, bool, 0644);
+ static unsigned int c2_cl0_mask = 0xf;
+ module_param(c2_cl0_mask, uint, 0644);
+ static bool c2_cl1 = true;
+ module_param(c2_cl1, bool, 0644);
+-static bool cpd_enabled;
++static bool cpd_enabled = true;
+ module_param(cpd_enabled, bool, 0644);
+ static unsigned int cpd_residency_us = 3000;
+ module_param(cpd_residency_us, uint, 0644);
+@@ -236,7 +237,7 @@
+ 	}
+ 
+ 	if (dev->cpu >= 4)
+-		next = 0;
++		next = ktime_add_ms(ktime_get(), 60000);
+ 
+ 	ret = cpu_pm_enter();
+ 	if (ret) {
+@@ -428,8 +429,9 @@
+ 
+ 	register_reboot_notifier(&exynos9610_reboot_notifier);
+ 	register_pm_notifier(&exynos9610_pm_notifier);
+-	pr_info("exynos9610-cpuidle: local C2 registered (cl0_mask=0x%x cl1=%d) opt: c0=0x%x c1=0x%x c4=0x%x nc0=0x%x nc1=0x%x\n",
+-		c2_cl0_mask, c2_cl1,
++	pr_info("exynos9610-cpuidle: local C2 registered (c2=%d cpd=%d cl0_mask=0x%x cl1=%d lat_qos=%d) opt: c0=0x%x c1=0x%x c4=0x%x nc0=0x%x nc1=0x%x\n",
++		c2_enabled, cpd_enabled, c2_cl0_mask, c2_cl1,
++		cpu_latency_qos_limit(),
+ 		readl_relaxed(pmu_base + 0x2008),
+ 		readl_relaxed(pmu_base + 0x2088),
+ 		readl_relaxed(pmu_base + 0x2208),
