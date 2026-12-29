@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ryu <ryu@local>
+Date: Tue, 29 Dec 2026 17:46:00 +0530
+Subject: [PATCH] soc: samsung: exynos9610-pm: add PSCI param, early-wkup IPI, and after-PSCI restart probes
+
+1. deep_psci_param (default 0x03000000): test SYS_SICD (0x1) vs SYS_SLEEP.
+2. deep_test_early_wkup (default N): send self-IPI to CPU0 right before
+   cpu_suspend() (matching 4.14 exynos-pm.c) to test EL3 early-wakeup path.
+3. deep_reboot_after_psci (default N): call emergency_restart() immediately
+   after cpu_suspend() returns (before exit_sleep) to prove definitively
+   whether EL3 ever jumped back into Linux.
+
+Signed-off-by: ryu <ryu@local>
+---
+diff --git a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -16,6 +16,8 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/psci.h>
++#include <linux/reboot.h>
++#include <linux/smp.h>
+ #include <linux/suspend.h>
+ #include <linux/syscore_ops.h>
+ 
+@@ -52,6 +54,9 @@
+ static bool deep_skip_enter;
+ static bool deep_skip_psci;
+ static bool deep_apply_l2opt;
++static bool deep_test_early_wkup;
++static bool deep_reboot_after_psci;
++static unsigned int deep_psci_param = EXYNOS9610_PSCI_SYS_SLEEP;
+ static unsigned int deep_wkmask = 0xd0097e7eU;
+ static int deep_max_enter = -1;
+ static int deep_ret;
+@@ -358,8 +363,12 @@
+ 	if (READ_ONCE(deep_skip_psci)) {
+ 		ret = -EINTR;
+ 	} else {
+-		ret = cpu_suspend(EXYNOS9610_PSCI_SYS_SLEEP,
++		if (READ_ONCE(deep_test_early_wkup))
++			arch_send_call_function_single_ipi(0);
++		ret = cpu_suspend(READ_ONCE(deep_psci_param),
+ 				  exynos9610_pm_finisher);
++		if (READ_ONCE(deep_reboot_after_psci))
++			emergency_restart();
+ 	}
+ 
+ 	cpu_pm_exit();
+@@ -413,6 +422,9 @@
+ module_param(deep_skip_enter, bool, 0644);
+ module_param(deep_skip_psci, bool, 0644);
+ module_param(deep_apply_l2opt, bool, 0644);
++module_param(deep_test_early_wkup, bool, 0644);
++module_param(deep_reboot_after_psci, bool, 0644);
++module_param(deep_psci_param, uint, 0644);
+ module_param(deep_wkmask, uint, 0644);
+ module_param(deep_max_enter, int, 0644);
+ module_param(deep_ret, int, 0444);
