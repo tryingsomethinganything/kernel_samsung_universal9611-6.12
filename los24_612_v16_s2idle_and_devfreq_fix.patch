@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ryu <ryu@local>
+Date: Tue, 29 Dec 2026 09:37:00 +0530
+Subject: [PATCH] exynos9610: fix s2idle ktime_get warning and devfreq MIF/INT skew latch
+
+1. drivers/cpuidle/cpuidle-exynos9610.c:
+   Pass bool in_s2idle to exynos9610_pmu_cpu_off() so ktime_get() is
+   never called while timekeeping is suspended in s2idle (fixes the
+   WARN_ON at kernel/time/timekeeping.c:747 while keeping CL1 CPD on).
+
+2. include/soc/samsung/exynos_pm_qos.h + drivers/soc/samsung/exynos_pm_qos.c:
+   Add exynos_pm_qos_request_excl() to compute the effective QoS value
+   excluding a caller own request node.
+
+3. drivers/devfreq/exynos9610-devfreq.c:
+   Compute int_mif_skew_qos and mif_int_qos strictly from external
+   requests (excluding the cross-domain skew requests themselves) so
+   MIF and INT cannot self-latch at elevated frequencies, update skew
+   even when freq_khz == cur_khz, and log ext_mif/ext_int when the
+   40s boot floor is released.
+
+Signed-off-by: ryu <ryu@local>
+---
+diff --git a/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c b/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
+--- a/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
++++ b/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
+@@ -67,7 +67,8 @@
+ 	return psci_ops.cpu_suspend((u32)arg, pa_cpu_resume);
+ }
+ 
+-static bool exynos9610_pmu_cpu_off(unsigned int cpu, ktime_t next_wakeup)
++static bool exynos9610_pmu_cpu_off(unsigned int cpu, ktime_t next_wakeup,
++				   bool in_s2idle)
+ {
+ 	unsigned long flags;
+ 	bool do_cpd = false;
+@@ -87,18 +88,21 @@
+ 
+ 		cl1_next_wakeup[idx] = next_wakeup;
+ 		cl1_in_c2_mask |= BIT(idx);
+-		if (next_wakeup && READ_ONCE(cpd_enabled) &&
++		if ((in_s2idle || next_wakeup) && READ_ONCE(cpd_enabled) &&
+ 		    cl1_in_c2_mask == 0xf && !cl1_cpd_active) {
+-			ktime_t now = ktime_get();
+-			s64 min_us = (s64)READ_ONCE(cpd_residency_us);
+ 			bool all_sleep_long = true;
+-			unsigned int i;
+ 
+-			for (i = 0; i < 4; i++) {
+-				if (!cl1_next_wakeup[i] ||
+-				    ktime_to_us(ktime_sub(cl1_next_wakeup[i], now)) < min_us) {
+-					all_sleep_long = false;
+-					break;
++			if (!in_s2idle) {
++				ktime_t now = ktime_get();
++				s64 min_us = (s64)READ_ONCE(cpd_residency_us);
++				unsigned int i;
++
++				for (i = 0; i < 4; i++) {
++					if (!cl1_next_wakeup[i] ||
++					    ktime_to_us(ktime_sub(cl1_next_wakeup[i], now)) < min_us) {
++						all_sleep_long = false;
++						break;
++					}
+ 				}
+ 			}
+ 
+@@ -198,7 +202,7 @@
+ 	if (ret)
+ 		return 0;
+ 
+-	do_cpd = exynos9610_pmu_cpu_off(dev->cpu, next);
++	do_cpd = exynos9610_pmu_cpu_off(dev->cpu, next, false);
+ 	if (do_cpd) {
+ 		unsigned long flags;
+ 
+@@ -237,7 +241,7 @@
+ 	}
+ 
+ 	if (dev->cpu >= 4)
+-		next = ktime_add_ms(ktime_get(), 60000);
++		next = 0;
+ 
+ 	ret = cpu_pm_enter();
+ 	if (ret) {
+@@ -245,7 +249,7 @@
+ 		return 0;
+ 	}
+ 
+-	do_cpd = exynos9610_pmu_cpu_off(dev->cpu, next);
++	do_cpd = exynos9610_pmu_cpu_off(dev->cpu, next, true);
+ 	if (do_cpd) {
+ 		unsigned long flags;
+ 
+diff --git a/kernel-6.12/include/soc/samsung/exynos_pm_qos.h b/kernel-6.12/include/soc/samsung/exynos_pm_qos.h
+--- a/kernel-6.12/include/soc/samsung/exynos_pm_qos.h
++++ b/kernel-6.12/include/soc/samsung/exynos_pm_qos.h
+@@ -46,6 +46,8 @@
+ 					  unsigned long timeout_us);
+ void exynos_pm_qos_remove_request(struct exynos_pm_qos_request *req);
+ int exynos_pm_qos_request(int pm_qos_class);
++int exynos_pm_qos_request_excl(int pm_qos_class,
++			       struct exynos_pm_qos_request *excl);
+ int exynos_pm_qos_request_active(struct exynos_pm_qos_request *req);
+ int exynos_pm_qos_add_notifier(int pm_qos_class, struct notifier_block *nb);
+ int exynos_pm_qos_remove_notifier(int pm_qos_class, struct notifier_block *nb);
+@@ -59,6 +61,8 @@
+ 		unsigned long timeout_us) {}
+ static inline void exynos_pm_qos_remove_request(struct exynos_pm_qos_request *req) {}
+ static inline int exynos_pm_qos_request(int pm_qos_class) { return 0; }
++static inline int exynos_pm_qos_request_excl(int pm_qos_class,
++					     struct exynos_pm_qos_request *excl) { return 0; }
+ static inline int exynos_pm_qos_request_active(struct exynos_pm_qos_request *req) { return 0; }
+ static inline int exynos_pm_qos_add_notifier(int pm_qos_class,
+ 					     struct notifier_block *nb) { return 0; }
+diff --git a/kernel-6.12/drivers/soc/samsung/exynos_pm_qos.c b/kernel-6.12/drivers/soc/samsung/exynos_pm_qos.c
+--- a/kernel-6.12/drivers/soc/samsung/exynos_pm_qos.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos_pm_qos.c
+@@ -188,6 +188,39 @@
+ }
+ EXPORT_SYMBOL_GPL(exynos_pm_qos_request);
+ 
++int exynos_pm_qos_request_excl(int pm_qos_class,
++			       struct exynos_pm_qos_request *excl)
++{
++	struct exynos_pm_qos_constraints *c;
++	struct plist_node *node;
++	unsigned long flags;
++	s32 best;
++
++	if (pm_qos_class <= EXYNOS_PM_QOS_RESERVED ||
++	    pm_qos_class >= EXYNOS_PM_QOS_NUM_CLASSES)
++		return 0;
++
++	c = &exynos_pm_qos_objs[pm_qos_class].constraints;
++	best = c->default_value;
++
++	spin_lock_irqsave(&exynos_pm_qos_lock, flags);
++	plist_for_each(node, &c->list) {
++		if (excl && node == &excl->node)
++			continue;
++		if (c->type == EXYNOS_PM_QOS_MAX) {
++			if (node->prio > best)
++				best = node->prio;
++		} else {
++			if (node->prio < best)
++				best = node->prio;
++		}
++	}
++	spin_unlock_irqrestore(&exynos_pm_qos_lock, flags);
++
++	return best;
++}
++EXPORT_SYMBOL_GPL(exynos_pm_qos_request_excl);
++
+ int exynos_pm_qos_add_notifier(int pm_qos_class, struct notifier_block *nb)
+ {
+ 	if (pm_qos_class <= EXYNOS_PM_QOS_RESERVED ||
+diff --git a/kernel-6.12/drivers/devfreq/exynos9610-devfreq.c b/kernel-6.12/drivers/devfreq/exynos9610-devfreq.c
+--- a/kernel-6.12/drivers/devfreq/exynos9610-devfreq.c
++++ b/kernel-6.12/drivers/devfreq/exynos9610-devfreq.c
+@@ -136,7 +136,9 @@
+ 		exynos_pm_qos_update_request(&boot_mif_qos, 0);
+ 	if (exynos_pm_qos_request_active(&boot_int_qos))
+ 		exynos_pm_qos_update_request(&boot_int_qos, 0);
+-	pr_info("exynos9610-devfreq: released 40s MIF/INT boot floor\n");
++	pr_info("exynos9610-devfreq: released 40s MIF/INT boot floor (ext_mif=%d ext_int=%d)\n",
++		exynos_pm_qos_request_excl(PM_QOS_BUS_THROUGHPUT, &int_mif_skew_qos),
++		exynos_pm_qos_request_excl(PM_QOS_DEVICE_THROUGHPUT, &mif_int_qos));
+ }
+ static DECLARE_DELAYED_WORK(boot_qos_work, exynos9610_df_boot_release);
+ 
+@@ -168,32 +170,28 @@
+ 	dev_pm_opp_put(opp);
+ 
+ 	freq_khz = target_hz / 1000;
+-	if (freq_khz == edev->cur_khz) {
+-		*freq = target_hz;
+-		return 0;
+-	}
+-
+-	if (d->acpm_id == ACPM_DVFS_ID_MIF || d->acpm_id == ACPM_DVFS_ID_INT) {
+-		ret = exynos_acpm_dvfs_set_rate(d->acpm_id, freq_khz);
+-		if (ret)
+-			return ret;
++	if (freq_khz != edev->cur_khz) {
++		if (d->acpm_id == ACPM_DVFS_ID_MIF || d->acpm_id == ACPM_DVFS_ID_INT) {
++			ret = exynos_acpm_dvfs_set_rate(d->acpm_id, freq_khz);
++			if (ret)
++				return ret;
++		}
++		WRITE_ONCE(edev->cur_khz, freq_khz);
+ 	}
+-
+-	WRITE_ONCE(edev->cur_khz, freq_khz);
+ 	*freq = target_hz;
+ 
+ 	if (d->acpm_id == ACPM_DVFS_ID_INT &&
+ 	    exynos_pm_qos_request_active(&int_mif_skew_qos)) {
++		unsigned long ext_khz = max_t(unsigned long, d->default_khz,
++			exynos_pm_qos_request_excl(d->qos_min_class, &mif_int_qos));
+ 		unsigned long mif_floor = 0;
+ 
+-		if (freq_khz > READ_ONCE(cur_mif_int_floor)) {
+-			if (freq_khz >= 667000)
+-				mif_floor = 1352000;
+-			else if (freq_khz >= 533000)
+-				mif_floor = 1014000;
+-			else if (freq_khz >= 400000)
+-				mif_floor = 845000;
+-		}
++		if (ext_khz >= 667000)
++			mif_floor = 1352000;
++		else if (ext_khz >= 533000)
++			mif_floor = 1014000;
++		else if (ext_khz >= 400000)
++			mif_floor = 845000;
+ 		if (mif_floor != READ_ONCE(cur_int_mif_floor)) {
+ 			WRITE_ONCE(cur_int_mif_floor, mif_floor);
+ 			exynos_pm_qos_update_request(&int_mif_skew_qos, mif_floor);
+@@ -202,17 +200,19 @@
+ 
+ 	if (d->acpm_id == ACPM_DVFS_ID_MIF &&
+ 	    exynos_pm_qos_request_active(&mif_int_qos)) {
++		unsigned long ext_khz = max_t(unsigned long, d->default_khz,
++			exynos_pm_qos_request_excl(d->qos_min_class, &int_mif_skew_qos));
+ 		unsigned long int_floor = 0;
+ 
+-		if (freq_khz >= 2093000)
++		if (ext_khz >= 2093000)
+ 			int_floor = 667000;
+-		else if (freq_khz >= 1794000)
++		else if (ext_khz >= 1794000)
+ 			int_floor = 533000;
+-		else if (freq_khz >= 1352000)
++		else if (ext_khz >= 1352000)
+ 			int_floor = 400000;
+-		else if (freq_khz >= 1014000)
++		else if (ext_khz >= 1014000)
+ 			int_floor = 333000;
+-		else if (freq_khz >= 845000)
++		else if (ext_khz >= 845000)
+ 			int_floor = 200000;
+ 		if (int_floor != READ_ONCE(cur_mif_int_floor)) {
+ 			WRITE_ONCE(cur_mif_int_floor, int_floor);
