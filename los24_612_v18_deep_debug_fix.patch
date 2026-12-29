@@ -1,0 +1,168 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ryu <ryu@local>
+Date: Tue, 29 Dec 2026 15:57:00 +0530
+Subject: [PATCH] soc: samsung: exynos9610-pm: guard PM_SUSPEND_MEM and add SYS_SLEEP debug knobs
+
+1. Guard syscore_suspend()/syscore_resume() with pm_suspend_target_state
+   == PM_SUSPEND_MEM (balanced with deep_syscore_entered) so enabling
+   enable_deep cannot run SYS_SLEEP register sequences during s2idle.
+2. Add opt-in debug module params (all default-safe, zero behavior change):
+   deep_skip_save, deep_skip_enter, deep_skip_psci, deep_max_enter,
+   deep_ret, deep_last_step.
+3. Log L2_OPTION (0x2608/0x2628) and CONN_REQ at init and resume status
+   registers (conn, wkstat, wkstat2) on syscore_resume.
+
+Signed-off-by: ryu <ryu@local>
+---
+diff --git a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -45,8 +45,15 @@
+ static unsigned int pm_nr_maps;
+ static void __iomem *pmu_base;
+ static bool early_wakeup;
++static bool deep_syscore_entered;
+ static bool deep_registered;
+ static bool enable_deep;
++static bool deep_skip_save;
++static bool deep_skip_enter;
++static bool deep_skip_psci;
++static int deep_max_enter = -1;
++static int deep_ret;
++static int deep_last_step = -1;
+ static unsigned long sleep_count;
+ static unsigned long early_wakeup_count;
+ 
+@@ -194,11 +201,17 @@
+ 	return -ETIMEDOUT;
+ }
+ 
+-static void exynos9610_pm_run_seq(struct exynos9610_pm_seq *seq, size_t n)
++static void exynos9610_pm_run_seq_lim(struct exynos9610_pm_seq *seq, size_t n,
++				    int max_steps, bool track_step)
+ {
+-	size_t i;
++	size_t i, limit = n;
+ 
+-	for (i = 0; i < n; i++) {
++	if (max_steps >= 0 && (size_t)max_steps < limit)
++		limit = (size_t)max_steps;
++
++	for (i = 0; i < limit; i++) {
++		if (track_step)
++			WRITE_ONCE(deep_last_step, (int)i);
+ 		struct exynos9610_pm_seq *s = &seq[i];
+ 
+ 		if (s->need_skip) {
+@@ -242,32 +255,60 @@
+ 	}
+ }
+ 
++static void exynos9610_pm_run_seq(struct exynos9610_pm_seq *seq, size_t n)
++{
++	exynos9610_pm_run_seq_lim(seq, n, -1, false);
++}
++
+ static int exynos9610_pm_syscore_suspend(void)
+ {
++	if (pm_suspend_target_state != PM_SUSPEND_MEM)
++		return 0;
++
++	deep_syscore_entered = true;
+ 	early_wakeup = false;
++	WRITE_ONCE(deep_last_step, -1);
+ 	if (pmu_base) {
+ 		writel(0xd0097e7eU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK);
+ 		writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
+ 		writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK3);
+ 		writel(0x00000000U, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK4);
+ 	}
+-	exynos9610_pm_save_seq(save_sleep, ARRAY_SIZE(save_sleep));
+-	exynos9610_pm_run_seq(enter_sleep, ARRAY_SIZE(enter_sleep));
++	if (!READ_ONCE(deep_skip_save))
++		exynos9610_pm_save_seq(save_sleep, ARRAY_SIZE(save_sleep));
++	if (!READ_ONCE(deep_skip_enter))
++		exynos9610_pm_run_seq_lim(enter_sleep, ARRAY_SIZE(enter_sleep),
++					  READ_ONCE(deep_max_enter), true);
+ 	return 0;
+ }
+ 
+ static void exynos9610_pm_syscore_resume(void)
+ {
++	if (!deep_syscore_entered)
++		return;
++	deep_syscore_entered = false;
++
+ 	if (early_wakeup) {
+-		exynos9610_pm_run_seq(earlywkup_sleep,
+-				      ARRAY_SIZE(earlywkup_sleep));
+-		exynos9610_pm_run_seq(save_sleep, ARRAY_SIZE(save_sleep));
++		if (!READ_ONCE(deep_skip_enter))
++			exynos9610_pm_run_seq(earlywkup_sleep,
++					      ARRAY_SIZE(earlywkup_sleep));
++		if (!READ_ONCE(deep_skip_save))
++			exynos9610_pm_run_seq(save_sleep, ARRAY_SIZE(save_sleep));
+ 		early_wakeup_count++;
+ 	} else {
+-		exynos9610_pm_run_seq(exit_sleep, ARRAY_SIZE(exit_sleep));
+-		exynos9610_pm_run_seq(save_sleep, ARRAY_SIZE(save_sleep));
++		if (!READ_ONCE(deep_skip_enter))
++			exynos9610_pm_run_seq(exit_sleep, ARRAY_SIZE(exit_sleep));
++		if (!READ_ONCE(deep_skip_save))
++			exynos9610_pm_run_seq(save_sleep, ARRAY_SIZE(save_sleep));
+ 		sleep_count++;
+ 	}
++	if (pmu_base)
++		pr_info("exynos9610-pm: resume early=%d ret=%d step=%d conn=0x%08x wkstat=0x%08x wkstat2=0x%08x\n",
++			early_wakeup, READ_ONCE(deep_ret),
++			READ_ONCE(deep_last_step),
++			readl(pmu_base + EXYNOS9610_PMU_CONN_REQ),
++			readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT),
++			readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT2));
+ }
+ 
+ static struct syscore_ops exynos9610_pm_syscore_ops = {
+@@ -296,10 +337,16 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = cpu_suspend(EXYNOS9610_PSCI_SYS_SLEEP, exynos9610_pm_finisher);
++	if (READ_ONCE(deep_skip_psci)) {
++		ret = -EINTR;
++	} else {
++		ret = cpu_suspend(EXYNOS9610_PSCI_SYS_SLEEP,
++				  exynos9610_pm_finisher);
++	}
+ 
+ 	cpu_pm_exit();
+ 
++	WRITE_ONCE(deep_ret, ret);
+ 	early_wakeup = !!ret;
+ 	return ret;
+ }
+@@ -344,6 +391,12 @@
+ 
+ module_param_cb(enable_deep, &enable_deep_ops, &enable_deep, 0644);
+ MODULE_PARM_DESC(enable_deep, "Enable [deep] (SYS_SLEEP) suspend ops (default N)");
++module_param(deep_skip_save, bool, 0644);
++module_param(deep_skip_enter, bool, 0644);
++module_param(deep_skip_psci, bool, 0644);
++module_param(deep_max_enter, int, 0644);
++module_param(deep_ret, int, 0444);
++module_param(deep_last_step, int, 0444);
+ module_param(sleep_count, ulong, 0444);
+ module_param(early_wakeup_count, ulong, 0444);
+ 
+@@ -389,8 +442,10 @@
+ 		deep_registered = true;
+ 	}
+ 
+-	pr_info("exynos9610-pm: initialized (%u regions mapped, enable_deep=%d)\n",
+-		pm_nr_maps, deep_registered);
++	pr_info("exynos9610-pm: initialized (%u regions mapped, enable_deep=%d, l2opt=0x%08x/0x%08x, conn=0x%08x)\n",
++		pm_nr_maps, deep_registered,
++		readl(pmu_base + 0x2608), readl(pmu_base + 0x2628),
++		readl(pmu_base + EXYNOS9610_PMU_CONN_REQ));
+ 	return 0;
+ }
+ late_initcall(exynos9610_pm_init);
