@@ -137,14 +137,14 @@ jobs:
             exit 1
           fi
 
-      - name: Apply v21 UFS clkgate/QoS and Mali QoS fix patch
+      - name: Apply v22 safe UFS and Mali QoS fix patch
         run: |
-          if [ -f los24_612_v21_ufs_gpu_qos_fix.patch ]; then
-            git apply --check los24_612_v21_ufs_gpu_qos_fix.patch
-            git apply los24_612_v21_ufs_gpu_qos_fix.patch
+          if [ -f los24_612_v22_ufs_gpu_qos_safe.patch ]; then
+            git apply --check los24_612_v22_ufs_gpu_qos_safe.patch
+            git apply los24_612_v22_ufs_gpu_qos_safe.patch
             git diff --stat
           else
-            echo "ERROR: los24_612_v21_ufs_gpu_qos_fix.patch not found in repo root"
+            echo "ERROR: los24_612_v22_ufs_gpu_qos_safe.patch not found in repo root"
             exit 1
           fi
 
