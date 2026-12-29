@@ -79,6 +79,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v16 s2idle ktime and devfreq fix patch
+        run: |
+          if [ -f los24_612_v16_s2idle_and_devfreq_fix.patch ]; then
+            git apply --check los24_612_v16_s2idle_and_devfreq_fix.patch
+            git apply los24_612_v16_s2idle_and_devfreq_fix.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v16_s2idle_and_devfreq_fix.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         run: |
