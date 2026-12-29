@@ -1,0 +1,419 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ryu <ryu@local>
+Date: Tue, 29 Dec 2026 14:48:00 +0530
+Subject: [PATCH] exynos9610/sm5713: fix s2idle CPD spin-loop, USB-PD wakeup, and dump QoS callers
+
+1. drivers/cpuidle/cpuidle-exynos9610.c:
+   - Keep CL1 CPD off during s2idle by default (new cpd_s2idle param,
+     default false). On v16, cpu_suspend(CPD) failed 24,741,287 times
+     in s2idle across cpu4..7, spinning the big cluster during sleep.
+   - If cpu_suspend(CPD) fails awake, record cpd_last_ret, restore
+     CL1_CPUSEQ_OPT/CL1_SYS_PWR_REG, and fall back to per-core C2.
+   - If psci_cpu_suspend_enter(C2) fails in s2idle, fall back to
+     cpu_do_idle() so a core can never spin-loop in s2idle.
+
+2. drivers/power/supply/sm5713_pd.c:
+   - Call device_init_wakeup(&client->dev, true) and balance
+     enable_irq_wake()/disable_irq_wake() in suspend/resume so
+     plugging/unplugging USB wakes the device immediately from s2idle.
+
+3. include/soc/samsung/exynos_pm_qos.h + drivers/soc/samsung/exynos_pm_qos.c
+   + drivers/devfreq/exynos9610-devfreq.c:
+   - Track active request callers in a static table (no struct ABI
+     change) and dump active MIF/INT callers once when the 40s boot
+     floor is released.
+
+Signed-off-by: ryu <ryu@local>
+---
+diff --git a/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c b/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
+--- a/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
++++ b/kernel-6.12/drivers/cpuidle/cpuidle-exynos9610.c
+@@ -49,12 +49,16 @@
+ module_param(c2_cl1, bool, 0644);
+ static bool cpd_enabled = true;
+ module_param(cpd_enabled, bool, 0644);
++static bool cpd_s2idle;
++module_param(cpd_s2idle, bool, 0644);
+ static unsigned int cpd_residency_us = 3000;
+ module_param(cpd_residency_us, uint, 0644);
+ static unsigned long cpd_count;
+ module_param(cpd_count, ulong, 0444);
+ static unsigned long cpd_fail;
+ module_param(cpd_fail, ulong, 0444);
++static int cpd_last_ret;
++module_param(cpd_last_ret, int, 0444);
+ 
+ static unsigned int cl1_in_c2_mask;
+ static bool cl1_cpd_active;
+@@ -88,7 +92,8 @@
+ 
+ 		cl1_next_wakeup[idx] = next_wakeup;
+ 		cl1_in_c2_mask |= BIT(idx);
+-		if ((in_s2idle || next_wakeup) && READ_ONCE(cpd_enabled) &&
++		if (((!in_s2idle && next_wakeup && READ_ONCE(cpd_enabled)) ||
++		     (in_s2idle && READ_ONCE(cpd_s2idle))) &&
+ 		    cl1_in_c2_mask == 0xf && !cl1_cpd_active) {
+ 			bool all_sleep_long = true;
+ 
+@@ -134,6 +139,35 @@
+ 	return do_cpd;
+ }
+ 
++static void exynos9610_cl1_cpd_restore_locked(void)
++{
++	u32 val;
++	int tries;
++
++	if (!cl1_cpd_active)
++		return;
++
++	writel(0xffffffffU, cl1_shortstop);
++
++	val = readl(pmu_base + EXYNOS9610_CL1_CPUSEQ_OPT);
++	val |= BIT(4);
++	val &= ~BIT(0);
++	writel(val, pmu_base + EXYNOS9610_CL1_CPUSEQ_OPT);
++
++	for (tries = 0; tries < 100; tries++) {
++		if (readl(pmu_base + EXYNOS9610_CL1_CPUSEQ_STAT) & BIT(0))
++			break;
++		udelay(1);
++	}
++
++	val = readl(pmu_base + EXYNOS9610_CL1_SYS_PWR_REG);
++	val &= ~EXYNOS9610_CPU_PWR_MASK;
++	val |= EXYNOS9610_CPU_PWR_ON;
++	writel(val, pmu_base + EXYNOS9610_CL1_SYS_PWR_REG);
++
++	cl1_cpd_active = false;
++}
++
+ static void exynos9610_pmu_cpu_on(unsigned int cpu)
+ {
+ 	unsigned long flags;
+@@ -141,29 +175,7 @@
+ 
+ 	raw_spin_lock_irqsave(&exynos9610_cpuidle_lock, flags);
+ 	if (cpu >= 4) {
+-		if (cl1_cpd_active) {
+-			int tries;
+-
+-			writel(0xffffffffU, cl1_shortstop);
+-
+-			val = readl(pmu_base + EXYNOS9610_CL1_CPUSEQ_OPT);
+-			val |= BIT(4);
+-			val &= ~BIT(0);
+-			writel(val, pmu_base + EXYNOS9610_CL1_CPUSEQ_OPT);
+-
+-			for (tries = 0; tries < 100; tries++) {
+-				if (readl(pmu_base + EXYNOS9610_CL1_CPUSEQ_STAT) & BIT(0))
+-					break;
+-				udelay(1);
+-			}
+-
+-			val = readl(pmu_base + EXYNOS9610_CL1_SYS_PWR_REG);
+-			val &= ~EXYNOS9610_CPU_PWR_MASK;
+-			val |= EXYNOS9610_CPU_PWR_ON;
+-			writel(val, pmu_base + EXYNOS9610_CL1_SYS_PWR_REG);
+-
+-			cl1_cpd_active = false;
+-		}
++		exynos9610_cl1_cpd_restore_locked();
+ 		cl1_in_c2_mask &= ~BIT(cpu - 4);
+ 		cl1_next_wakeup[cpu - 4] = 0;
+ 
+@@ -209,11 +221,16 @@
+ 		ret = cpu_suspend(EXYNOS9610_PSCI_CPD_PARAM,
+ 				  exynos9610_cpd_finisher);
+ 		raw_spin_lock_irqsave(&exynos9610_cpuidle_lock, flags);
+-		if (ret)
++		if (ret) {
+ 			cpd_fail++;
+-		else
++			WRITE_ONCE(cpd_last_ret, ret);
++			exynos9610_cl1_cpd_restore_locked();
++		} else {
+ 			cpd_count++;
++		}
+ 		raw_spin_unlock_irqrestore(&exynos9610_cpuidle_lock, flags);
++		if (ret)
++			ret = psci_cpu_suspend_enter(EXYNOS9610_PSCI_C2_PARAM);
+ 	} else {
+ 		ret = psci_cpu_suspend_enter(EXYNOS9610_PSCI_C2_PARAM);
+ 	}
+@@ -256,11 +273,16 @@
+ 		ret = cpu_suspend(EXYNOS9610_PSCI_CPD_PARAM,
+ 				  exynos9610_cpd_finisher);
+ 		raw_spin_lock_irqsave(&exynos9610_cpuidle_lock, flags);
+-		if (ret)
++		if (ret) {
+ 			cpd_fail++;
+-		else
++			WRITE_ONCE(cpd_last_ret, ret);
++			exynos9610_cl1_cpd_restore_locked();
++		} else {
+ 			cpd_count++;
++		}
+ 		raw_spin_unlock_irqrestore(&exynos9610_cpuidle_lock, flags);
++		if (ret)
++			ret = psci_cpu_suspend_enter(EXYNOS9610_PSCI_C2_PARAM);
+ 	} else {
+ 		ret = psci_cpu_suspend_enter(EXYNOS9610_PSCI_C2_PARAM);
+ 	}
+@@ -268,6 +290,9 @@
+ 
+ 	cpu_pm_exit();
+ 
++	if (ret)
++		cpu_do_idle();
++
+ 	return ret ? 0 : index;
+ }
+ 
+diff --git a/kernel-6.12/drivers/power/supply/sm5713_pd.c b/kernel-6.12/drivers/power/supply/sm5713_pd.c
+--- a/kernel-6.12/drivers/power/supply/sm5713_pd.c
++++ b/kernel-6.12/drivers/power/supply/sm5713_pd.c
+@@ -90,6 +90,8 @@
+ 	bool pd_active;
+ 	bool vbus_on;
+ 	bool dr_swap_pending;
++	bool wake_enabled;
++	int irq;
+ 	int dr_swap_result;
+ 	int stored_msg_id;
+ 	enum typec_role pwr_role;
+@@ -721,6 +723,7 @@
+ 		goto err_typec;
+ 
+ 	if (client->irq) {
++		pd->irq = client->irq;
+ 		ret = devm_request_threaded_irq(&client->dev, client->irq,
+ 						NULL, sm5713_pd_irq_thread,
+ 						IRQF_TRIGGER_LOW | IRQF_ONESHOT,
+@@ -730,6 +733,7 @@
+ 					    "failed to request PD IRQ\n");
+ 			goto err_typec;
+ 		}
++		device_init_wakeup(&client->dev, true);
+ 	}
+ 
+ 	dev_info(&client->dev, "SM5713 USB-PD DRP initialized\n");
+@@ -760,6 +764,29 @@
+ 	usb_role_switch_put(pd->role_sw);
+ }
+ 
++static int sm5713_pd_suspend(struct device *dev)
++{
++	struct sm5713_pd *pd = dev_get_drvdata(dev);
++
++	if (pd->irq > 0 && device_may_wakeup(dev) && !enable_irq_wake(pd->irq))
++		pd->wake_enabled = true;
++	return 0;
++}
++
++static int sm5713_pd_resume(struct device *dev)
++{
++	struct sm5713_pd *pd = dev_get_drvdata(dev);
++
++	if (pd->wake_enabled) {
++		disable_irq_wake(pd->irq);
++		pd->wake_enabled = false;
++	}
++	return 0;
++}
++
++static DEFINE_SIMPLE_DEV_PM_OPS(sm5713_pd_pm_ops, sm5713_pd_suspend,
++				sm5713_pd_resume);
++
+ static const struct of_device_id sm5713_pd_of_match[] = {
+ 	{ .compatible = "samsung,sm5713-usbpd" },
+ 	{ }
+@@ -775,6 +802,7 @@
+ static struct i2c_driver sm5713_pd_driver = {
+ 	.driver = {
+ 		.name = "sm5713-usbpd",
++		.pm = pm_ptr(&sm5713_pd_pm_ops),
+ 		.of_match_table = sm5713_pd_of_match,
+ 	},
+ 	.probe = sm5713_pd_probe,
+diff --git a/kernel-6.12/include/soc/samsung/exynos_pm_qos.h b/kernel-6.12/include/soc/samsung/exynos_pm_qos.h
+--- a/kernel-6.12/include/soc/samsung/exynos_pm_qos.h
++++ b/kernel-6.12/include/soc/samsung/exynos_pm_qos.h
+@@ -48,6 +48,7 @@
+ int exynos_pm_qos_request(int pm_qos_class);
+ int exynos_pm_qos_request_excl(int pm_qos_class,
+ 			       struct exynos_pm_qos_request *excl);
++void exynos_pm_qos_dump_class(int pm_qos_class, const char *tag);
+ int exynos_pm_qos_request_active(struct exynos_pm_qos_request *req);
+ int exynos_pm_qos_add_notifier(int pm_qos_class, struct notifier_block *nb);
+ int exynos_pm_qos_remove_notifier(int pm_qos_class, struct notifier_block *nb);
+@@ -63,6 +64,7 @@
+ static inline int exynos_pm_qos_request(int pm_qos_class) { return 0; }
+ static inline int exynos_pm_qos_request_excl(int pm_qos_class,
+ 					     struct exynos_pm_qos_request *excl) { return 0; }
++static inline void exynos_pm_qos_dump_class(int pm_qos_class, const char *tag) {}
+ static inline int exynos_pm_qos_request_active(struct exynos_pm_qos_request *req) { return 0; }
+ static inline int exynos_pm_qos_add_notifier(int pm_qos_class,
+ 					     struct notifier_block *nb) { return 0; }
+diff --git a/kernel-6.12/drivers/soc/samsung/exynos_pm_qos.c b/kernel-6.12/drivers/soc/samsung/exynos_pm_qos.c
+--- a/kernel-6.12/drivers/soc/samsung/exynos_pm_qos.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos_pm_qos.c
+@@ -28,6 +28,50 @@
+ 
+ static DEFINE_SPINLOCK(exynos_pm_qos_lock);
+ 
++#define EXYNOS_PM_QOS_TRACK_MAX 64
++struct exynos_pm_qos_track {
++	struct exynos_pm_qos_request *req;
++	void *caller;
++};
++static struct exynos_pm_qos_track qos_tracks[EXYNOS_PM_QOS_TRACK_MAX];
++
++static void exynos_pm_qos_track_caller(struct exynos_pm_qos_request *req,
++				       void *caller, bool remove, s32 val)
++{
++	int i, free_slot = -1;
++
++	for (i = 0; i < EXYNOS_PM_QOS_TRACK_MAX; i++) {
++		if (qos_tracks[i].req == req) {
++			if (remove) {
++				qos_tracks[i].req = NULL;
++				qos_tracks[i].caller = NULL;
++			} else if (val > 0 || !qos_tracks[i].caller) {
++				qos_tracks[i].caller = caller;
++			}
++			return;
++		}
++		if (free_slot < 0 && !qos_tracks[i].req)
++			free_slot = i;
++	}
++	if (!remove && free_slot >= 0) {
++		qos_tracks[free_slot].req = req;
++		qos_tracks[free_slot].caller = caller;
++	}
++}
++
++static void *exynos_pm_qos_find_caller(struct plist_node *node)
++{
++	struct exynos_pm_qos_request *req =
++		container_of(node, struct exynos_pm_qos_request, node);
++	int i;
++
++	for (i = 0; i < EXYNOS_PM_QOS_TRACK_MAX; i++) {
++		if (qos_tracks[i].req == req)
++			return qos_tracks[i].caller;
++	}
++	return NULL;
++}
++
+ #define QOS_MIN_OBJ(cls, def, nm) \
+ 	[cls] = { \
+ 		.constraints = { \
+@@ -139,6 +183,14 @@
+ 	req->pm_qos_class = pm_qos_class;
+ 	plist_node_init(&req->node, 0);
+ 	INIT_DELAYED_WORK(&req->work, exynos_pm_qos_work_fn);
++	{
++		unsigned long flags;
++
++		spin_lock_irqsave(&exynos_pm_qos_lock, flags);
++		exynos_pm_qos_track_caller(req, __builtin_return_address(0),
++					   false, value);
++		spin_unlock_irqrestore(&exynos_pm_qos_lock, flags);
++	}
+ 	exynos_pm_qos_apply(req, value, false);
+ }
+ EXPORT_SYMBOL_GPL(exynos_pm_qos_add_request);
+@@ -150,6 +202,14 @@
+ 		return;
+ 
+ 	cancel_delayed_work_sync(&req->work);
++	{
++		unsigned long flags;
++
++		spin_lock_irqsave(&exynos_pm_qos_lock, flags);
++		exynos_pm_qos_track_caller(req, __builtin_return_address(0),
++					   false, new_value);
++		spin_unlock_irqrestore(&exynos_pm_qos_lock, flags);
++	}
+ 	exynos_pm_qos_apply(req, new_value, false);
+ }
+ EXPORT_SYMBOL_GPL(exynos_pm_qos_update_request);
+@@ -162,6 +222,14 @@
+ 		return;
+ 
+ 	cancel_delayed_work_sync(&req->work);
++	{
++		unsigned long flags;
++
++		spin_lock_irqsave(&exynos_pm_qos_lock, flags);
++		exynos_pm_qos_track_caller(req, __builtin_return_address(0),
++					   false, new_value);
++		spin_unlock_irqrestore(&exynos_pm_qos_lock, flags);
++	}
+ 	exynos_pm_qos_apply(req, new_value, false);
+ 	schedule_delayed_work(&req->work, usecs_to_jiffies(timeout_us));
+ }
+@@ -174,6 +242,13 @@
+ 
+ 	cancel_delayed_work_sync(&req->work);
+ 	exynos_pm_qos_apply(req, 0, true);
++	{
++		unsigned long flags;
++
++		spin_lock_irqsave(&exynos_pm_qos_lock, flags);
++		exynos_pm_qos_track_caller(req, NULL, true, 0);
++		spin_unlock_irqrestore(&exynos_pm_qos_lock, flags);
++	}
+ 	req->pm_qos_class = EXYNOS_PM_QOS_RESERVED;
+ }
+ EXPORT_SYMBOL_GPL(exynos_pm_qos_remove_request);
+@@ -221,6 +296,36 @@
+ }
+ EXPORT_SYMBOL_GPL(exynos_pm_qos_request_excl);
+ 
++void exynos_pm_qos_dump_class(int pm_qos_class, const char *tag)
++{
++	struct exynos_pm_qos_constraints *c;
++	struct plist_node *node;
++	unsigned long flags;
++	s32 prios[EXYNOS_PM_QOS_TRACK_MAX];
++	void *callers[EXYNOS_PM_QOS_TRACK_MAX];
++	int i, n = 0;
++
++	if (pm_qos_class <= EXYNOS_PM_QOS_RESERVED ||
++	    pm_qos_class >= EXYNOS_PM_QOS_NUM_CLASSES)
++		return;
++
++	c = &exynos_pm_qos_objs[pm_qos_class].constraints;
++	spin_lock_irqsave(&exynos_pm_qos_lock, flags);
++	plist_for_each(node, &c->list) {
++		if (node->prio > 0 && n < EXYNOS_PM_QOS_TRACK_MAX) {
++			prios[n] = node->prio;
++			callers[n] = exynos_pm_qos_find_caller(node);
++			n++;
++		}
++	}
++	spin_unlock_irqrestore(&exynos_pm_qos_lock, flags);
++
++	for (i = 0; i < n; i++)
++		pr_info("exynos_pm_qos[%s]: active req=%d caller=%pS\n",
++			tag ? tag : "qos", prios[i], callers[i]);
++}
++EXPORT_SYMBOL_GPL(exynos_pm_qos_dump_class);
++
+ int exynos_pm_qos_add_notifier(int pm_qos_class, struct notifier_block *nb)
+ {
+ 	if (pm_qos_class <= EXYNOS_PM_QOS_RESERVED ||
+diff --git a/kernel-6.12/drivers/devfreq/exynos9610-devfreq.c b/kernel-6.12/drivers/devfreq/exynos9610-devfreq.c
+--- a/kernel-6.12/drivers/devfreq/exynos9610-devfreq.c
++++ b/kernel-6.12/drivers/devfreq/exynos9610-devfreq.c
+@@ -139,6 +139,8 @@
+ 	pr_info("exynos9610-devfreq: released 40s MIF/INT boot floor (ext_mif=%d ext_int=%d)\n",
+ 		exynos_pm_qos_request_excl(PM_QOS_BUS_THROUGHPUT, &int_mif_skew_qos),
+ 		exynos_pm_qos_request_excl(PM_QOS_DEVICE_THROUGHPUT, &mif_int_qos));
++	exynos_pm_qos_dump_class(PM_QOS_BUS_THROUGHPUT, "mif");
++	exynos_pm_qos_dump_class(PM_QOS_DEVICE_THROUGHPUT, "int");
+ }
+ static DECLARE_DELAYED_WORK(boot_qos_work, exynos9610_df_boot_release);
+ 
