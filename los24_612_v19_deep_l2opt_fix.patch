@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: ryu <ryu@local>
+Date: Tue, 29 Dec 2026 16:29:00 +0530
+Subject: [PATCH] soc: samsung: exynos9610-pm: add L2_OPTION toggle, wakeup mask knob, and PMU status dump
+
+1. Add opt-in deep_apply_l2opt param (default N) to set BIT(16)=1, BIT(17)=0
+   on CLUSTER0_L2_OPTION (0x2608) and CLUSTER1_L2_OPTION (0x2628) before
+   SYS_SLEEP (matching lines 1-4 of 4.14 pmucal_lpm_init[]).
+2. Add deep_wkmask param (default 0xd0097e7e) to test unmasking RTC_ALARM
+   (bit 1) or other wakeup sources without rebuilding.
+3. Dump l2opt, CP_STAT (0x0038), GNSS_STAT (0x0048), WLBT_STAT (0x0058),
+   WAKEUP_MASK (0x0610), and EINT_WAKEUP_MASK (0x0650) on resume.
+
+Signed-off-by: ryu <ryu@local>
+---
+diff --git a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -51,6 +51,8 @@
+ static bool deep_skip_save;
+ static bool deep_skip_enter;
+ static bool deep_skip_psci;
++static bool deep_apply_l2opt;
++static unsigned int deep_wkmask = 0xd0097e7eU;
+ static int deep_max_enter = -1;
+ static int deep_ret;
+ static int deep_last_step = -1;
+@@ -269,7 +271,18 @@
+ 	early_wakeup = false;
+ 	WRITE_ONCE(deep_last_step, -1);
+ 	if (pmu_base) {
+-		writel(0xd0097e7eU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK);
++		if (READ_ONCE(deep_apply_l2opt)) {
++			u32 l2;
++
++			l2 = readl(pmu_base + 0x2608);
++			l2 = (l2 & ~(BIT(17) | BIT(16))) | BIT(16);
++			writel(l2, pmu_base + 0x2608);
++
++			l2 = readl(pmu_base + 0x2628);
++			l2 = (l2 & ~(BIT(17) | BIT(16))) | BIT(16);
++			writel(l2, pmu_base + 0x2628);
++		}
++		writel(READ_ONCE(deep_wkmask), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK);
+ 		writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
+ 		writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK3);
+ 		writel(0x00000000U, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK4);
+@@ -303,10 +316,15 @@
+ 		sleep_count++;
+ 	}
+ 	if (pmu_base)
+-		pr_info("exynos9610-pm: resume early=%d ret=%d step=%d conn=0x%08x wkstat=0x%08x wkstat2=0x%08x\n",
++		pr_info("exynos9610-pm: resume early=%d ret=%d step=%d l2opt=0x%08x/0x%08x conn=0x%08x cp=0x%08x gnss=0x%08x wlbt=0x%08x wkm=0x%08x eintm=0x%08x wkstat=0x%08x wkstat2=0x%08x\n",
+ 			early_wakeup, READ_ONCE(deep_ret),
+ 			READ_ONCE(deep_last_step),
++			readl(pmu_base + 0x2608), readl(pmu_base + 0x2628),
+ 			readl(pmu_base + EXYNOS9610_PMU_CONN_REQ),
++			readl(pmu_base + 0x0038), readl(pmu_base + 0x0048),
++			readl(pmu_base + 0x0058),
++			readl(pmu_base + EXYNOS9610_PMU_WAKEUP_MASK),
++			readl(pmu_base + 0x0650),
+ 			readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT),
+ 			readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT2));
+ }
+@@ -394,6 +412,8 @@
+ module_param(deep_skip_save, bool, 0644);
+ module_param(deep_skip_enter, bool, 0644);
+ module_param(deep_skip_psci, bool, 0644);
++module_param(deep_apply_l2opt, bool, 0644);
++module_param(deep_wkmask, uint, 0644);
+ module_param(deep_max_enter, int, 0644);
+ module_param(deep_ret, int, 0444);
+ module_param(deep_last_step, int, 0444);
