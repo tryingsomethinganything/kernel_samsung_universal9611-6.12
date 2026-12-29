@@ -1,0 +1,125 @@
+--- a/kernel-6.12/drivers/ufs/host/ufs-exynos.c	2026-12-29 18:30:21.674500831 +0530
++++ b/kernel-6.12/drivers/ufs/host/ufs-exynos.c	2026-12-29 18:46:12.728970746 +0530
+@@ -30,6 +30,18 @@
+ 
+ #define DATA_UNIT_SIZE		4096
+ 
++static unsigned int exynos9610_ufs_int_khz = 533000;
++module_param_named(int_qos_khz, exynos9610_ufs_int_khz, uint, 0644);
++MODULE_PARM_DESC(int_qos_khz, "Exynos 9610 UFS active INT PM QoS floor (kHz)");
++
++static bool exynos9610_ufs_clkgate = true;
++module_param_named(clkgate, exynos9610_ufs_clkgate, bool, 0444);
++MODULE_PARM_DESC(clkgate, "Enable UFS clock gating on Exynos 9610");
++
++static bool exynos9610_ufs_h8_clkgate = true;
++module_param_named(h8_clkgate, exynos9610_ufs_h8_clkgate, bool, 0444);
++MODULE_PARM_DESC(h8_clkgate, "Enable UFS hibern8 with clock gating on Exynos 9610");
++
+ /*
+  * Exynos's Vendor specific registers for UFSHCI
+  */
+@@ -1157,10 +1169,15 @@
+ 		if (ufs->opts & EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL)
+ 			exynos_ufs_disable_auto_ctrl_hcc(ufs);
+ 		exynos_ufs_ungate_clks(ufs);
++		if (exynos_pm_qos_request_active(&ufs->pm_qos_int))
++			exynos_pm_qos_update_request(&ufs->pm_qos_int,
++						     exynos9610_ufs_int_khz);
+ 	} else if (!on && status == PRE_CHANGE) {
+ 		exynos_ufs_gate_clks(ufs);
+ 		if (ufs->opts & EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL)
+ 			exynos_ufs_enable_auto_ctrl_hcc(ufs);
++		if (exynos_pm_qos_request_active(&ufs->pm_qos_int))
++			exynos_pm_qos_update_request(&ufs->pm_qos_int, 0);
+ 	}
+ 
+ 	return 0;
+@@ -1896,7 +1913,8 @@
+ 		exynos_ufs_disable_auto_ctrl_hcc(ufs);
+ 	exynos_ufs_fmp_resume(hba);
+ 	if (exynos_pm_qos_request_active(&ufs->pm_qos_int))
+-		exynos_pm_qos_update_request(&ufs->pm_qos_int, 533000);
++		exynos_pm_qos_update_request(&ufs->pm_qos_int,
++					     exynos9610_ufs_int_khz);
+ 	return 0;
+ }
+ 
+@@ -2266,8 +2284,14 @@
+ 	ufs->hba->rpm_lvl = UFS_PM_LVL_2;
+ 	ufs->hba->spm_lvl = UFS_PM_LVL_5;
+ 
++	if (exynos9610_ufs_clkgate) {
++		ufs->hba->caps |= UFSHCD_CAP_CLK_GATING;
++		if (exynos9610_ufs_h8_clkgate)
++			ufs->hba->caps |= UFSHCD_CAP_HIBERN8_WITH_CLK_GATING;
++	}
++
+ 	exynos_pm_qos_add_request(&ufs->pm_qos_int, PM_QOS_DEVICE_THROUGHPUT,
+-				  533000);
++				  exynos9610_ufs_int_khz);
+ 	return exynos_ufs_shareability(ufs);
+ }
+ 
+--- a/kernel-6.12/drivers/gpu/arm/bv_r38p1/platform/devicetree/mali_kbase_config_platform.c	2026-12-29 18:31:21.966743557 +0530
++++ b/kernel-6.12/drivers/gpu/arm/bv_r38p1/platform/devicetree/mali_kbase_config_platform.c	2026-12-29 18:46:12.728970746 +0530
+@@ -29,6 +29,7 @@
+ 
+ #include <linux/cpufreq.h>
+ #include <linux/kthread.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/pm_qos.h>
+ #include <soc/samsung/bts.h>
+@@ -41,6 +42,10 @@
+ #include <linux/gcd.h>
+ #include <asm/arch_timer.h>
+ 
++static bool exynos_qos_enabled = true;
++module_param_named(qos_enabled, exynos_qos_enabled, bool, 0644);
++MODULE_PARM_DESC(qos_enabled, "Enable Exynos 9610 GPU->CPU/MIF PM QoS requests");
++
+ static DEFINE_MUTEX(exynos_qos_lock);
+ static struct freq_qos_request little_qos;
+ static struct freq_qos_request big_qos;
+@@ -102,11 +107,15 @@
+ 	int target_bts = gpu_hz >= 764000000UL ? 1 : 0;
+ 	size_t i;
+ 
+-	for (i = 0; i < ARRAY_SIZE(exynos9610_gpu_cpu_qos); i++) {
+-		if (gpu_hz >= exynos9610_gpu_cpu_qos[i].gpu_hz) {
+-			target_khz = exynos9610_gpu_cpu_qos[i].little_khz;
+-			target_mif_khz = exynos9610_gpu_cpu_qos[i].mif_khz;
+-			break;
++	if (!READ_ONCE(exynos_qos_enabled)) {
++		target_bts = 0;
++	} else {
++		for (i = 0; i < ARRAY_SIZE(exynos9610_gpu_cpu_qos); i++) {
++			if (gpu_hz >= exynos9610_gpu_cpu_qos[i].gpu_hz) {
++				target_khz = exynos9610_gpu_cpu_qos[i].little_khz;
++				target_mif_khz = exynos9610_gpu_cpu_qos[i].mif_khz;
++				break;
++			}
+ 		}
+ 	}
+ 
+@@ -153,6 +162,9 @@
+ 
+ void kbase_exynos_qos_egl_boost(void)
+ {
++	if (!READ_ONCE(exynos_qos_enabled))
++		return;
++
+ 	mutex_lock(&exynos_qos_lock);
+ 	exynos_qos_init_one(4, &big_qos, &big_qos_ready);
+ 	if (big_qos_ready) {
+--- a/kernel-6.12/drivers/gpu/arm/bv_r38p1/platform/devicetree/mali_kbase_runtime_pm.c	2026-12-29 18:31:23.422458976 +0530
++++ b/kernel-6.12/drivers/gpu/arm/bv_r38p1/platform/devicetree/mali_kbase_runtime_pm.c	2026-12-29 18:46:12.728970746 +0530
+@@ -150,6 +150,7 @@
+ #ifdef KBASE_PM_RUNTIME
+ 	pm_runtime_mark_last_busy(kbdev->dev);
+ 	pm_runtime_put_autosuspend(kbdev->dev);
++	kbase_exynos_qos_reset();
+ #else
+ 	/* Power down the GPU immediately as runtime PM is disabled */
+ 	disable_gpu_power_control(kbdev);
