@@ -31,8 +31,11 @@ jobs:
       - name: Download AOSP clang-r536225
         run: |
           mkdir -p "$RUNNER_TEMP/clang-r536225"
-          curl -fL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r536225.tar.gz" \
-            | tar -xz -C "$RUNNER_TEMP/clang-r536225"
+          curl -fL --retry 5 --retry-delay 5 --retry-all-errors \
+            -o "$RUNNER_TEMP/clang-r536225.tar.gz" \
+            "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r536225.tar.gz"
+          tar -xzf "$RUNNER_TEMP/clang-r536225.tar.gz" -C "$RUNNER_TEMP/clang-r536225"
+          rm -f "$RUNNER_TEMP/clang-r536225.tar.gz"
           "$RUNNER_TEMP/clang-r536225/bin/clang" --version
 
       - name: Apply DT2W v12 patch
@@ -131,6 +134,17 @@ jobs:
             git diff --stat
           else
             echo "ERROR: los24_612_v20_deep_psci_probe.patch not found in repo root"
+            exit 1
+          fi
+
+      - name: Apply v21 UFS clkgate/QoS and Mali QoS fix patch
+        run: |
+          if [ -f los24_612_v21_ufs_gpu_qos_fix.patch ]; then
+            git apply --check los24_612_v21_ufs_gpu_qos_fix.patch
+            git apply los24_612_v21_ufs_gpu_qos_fix.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v21_ufs_gpu_qos_fix.patch not found in repo root"
             exit 1
           fi
 
