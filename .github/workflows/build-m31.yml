@@ -236,6 +236,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v31 pre-SMC PMU snapshot and decay-proof kp stage flags patch
+        run: |
+          if [ -f los24_612_v31_pre_smc_pmu_snapshot_and_kp_stage_flags.patch ]; then
+            git apply --check los24_612_v31_pre_smc_pmu_snapshot_and_kp_stage_flags.patch
+            git apply los24_612_v31_pre_smc_pmu_snapshot_and_kp_stage_flags.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v31_pre_smc_pmu_snapshot_and_kp_stage_flags.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         run: |
@@ -245,9 +256,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: m31-6.12-fixed-kernel
-          path: |
-            ${{ runner.temp }}/out-m31/Everline-X-m31-*.zip
-            ${{ runner.temp }}/out-m31/vendor_dlkm.img
-            ${{ runner.temp }}/out-m31/arch/arm64/boot/Image
+          path: ${{ runner.temp }}/out-m31/Everline-X-m31-*.zip
           if-no-files-found: error
           retention-days: 14
