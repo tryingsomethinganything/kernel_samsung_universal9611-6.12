@@ -1,0 +1,73 @@
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c	2026-12-30 10:23:07.410378801 +0530
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c	2026-12-30 10:23:07.414378143 +0530
+@@ -56,6 +56,9 @@
+ static bool deep_apply_l2opt;
+ static bool deep_apply_cpuopt;
+ static bool deep_apply_osc_div;
++static bool deep_clear_cpu0_cfg;
++static bool deep_skip_wkmask;
++static bool deep_use_psci_enter;
+ static bool deep_test_early_wkup;
+ static bool deep_reboot_after_psci;
+ static unsigned int deep_psci_param = EXYNOS9610_PSCI_SYS_SLEEP;
+@@ -315,10 +318,12 @@
+ 			v = (v & ~0x3ffU) | 0xffU;
+ 			writel(v, pmu_base + 0x0c14);
+ 		}
+-		writel(READ_ONCE(deep_wkmask), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK);
+-		writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
+-		writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK3);
+-		writel(0x00000000U, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK4);
++		if (!READ_ONCE(deep_skip_wkmask)) {
++			writel(READ_ONCE(deep_wkmask), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK);
++			writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
++			writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK3);
++			writel(0x00000000U, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK4);
++		}
+ 	}
+ 	if (!READ_ONCE(deep_skip_save))
+ 		exynos9610_pm_save_seq(save_sleep, ARRAY_SIZE(save_sleep));
+@@ -367,7 +372,7 @@
+ 	.resume  = exynos9610_pm_syscore_resume,
+ };
+ 
+-static int exynos9610_pm_finisher(unsigned long arg)
++static noinstr int exynos9610_pm_finisher(unsigned long arg)
+ {
+ 	phys_addr_t pa_cpu_resume = __pa_symbol_nodebug((unsigned long)cpu_resume);
+ 
+@@ -391,10 +396,22 @@
+ 	if (READ_ONCE(deep_skip_psci)) {
+ 		ret = -EINTR;
+ 	} else {
++		u32 saved_cfg = 0;
++		bool clr_cfg = READ_ONCE(deep_clear_cpu0_cfg) && pmu_base;
++
++		if (clr_cfg) {
++			saved_cfg = readl(pmu_base + 0x2000);
++			writel(saved_cfg & ~0xfU, pmu_base + 0x2000);
++		}
+ 		if (READ_ONCE(deep_test_early_wkup))
+ 			arch_send_call_function_single_ipi(0);
+-		ret = cpu_suspend(READ_ONCE(deep_psci_param),
+-				  exynos9610_pm_finisher);
++		if (READ_ONCE(deep_use_psci_enter))
++			ret = psci_cpu_suspend_enter(READ_ONCE(deep_psci_param));
++		else
++			ret = cpu_suspend(READ_ONCE(deep_psci_param),
++					  exynos9610_pm_finisher);
++		if (clr_cfg)
++			writel((saved_cfg & ~0xfU) | 0xfU, pmu_base + 0x2000);
+ 		if (READ_ONCE(deep_reboot_after_psci))
+ 			emergency_restart();
+ 	}
+@@ -452,6 +469,9 @@
+ module_param(deep_apply_l2opt, bool, 0644);
+ module_param(deep_apply_cpuopt, bool, 0644);
+ module_param(deep_apply_osc_div, bool, 0644);
++module_param(deep_clear_cpu0_cfg, bool, 0644);
++module_param(deep_skip_wkmask, bool, 0644);
++module_param(deep_use_psci_enter, bool, 0644);
+ module_param(deep_test_early_wkup, bool, 0644);
+ module_param(deep_reboot_after_psci, bool, 0644);
+ module_param(deep_psci_param, uint, 0644);
