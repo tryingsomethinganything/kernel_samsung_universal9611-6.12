@@ -1,0 +1,135 @@
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -74,6 +74,8 @@
+ static bool deep_use_psci_enter;
+ static bool deep_test_early_wkup;
+ static bool deep_reboot_after_psci;
++static bool deep_skip_bit30;
++static int deep_reboot_stage;
+ static unsigned int deep_psci_param = EXYNOS9610_PSCI_SYS_SLEEP;
+ static unsigned int deep_wkmask = 0xd0097e7eU;
+ static int deep_max_enter = -1;
+@@ -349,6 +351,11 @@
+ 			exynos9610_pm_wait(s);
+ 			break;
+ 		case PMUCAL_WRITE:
++			if (READ_ONCE(deep_skip_bit30) &&
++			    s->base_pa == EXYNOS9610_PMU_BASE &&
++			    s->offset == EXYNOS9610_PMU_WAKEUP_MASK &&
++			    (s->mask & BIT(30)))
++				break;
+ 			exynos9610_pm_write(s);
+ 			break;
+ 		default:
+@@ -433,20 +440,38 @@
+ 		return;
+ 	deep_syscore_entered = false;
+ 
++	if (READ_ONCE(deep_breadcrumb) && bc_base) {
++		writel(0xc2010003U, bc_base + 0xf20U);
++		dsb(sy);
++	}
+ 	if (early_wakeup) {
+ 		if (!READ_ONCE(deep_skip_enter))
+ 			exynos9610_pm_run_seq(earlywkup_sleep,
+ 					      ARRAY_SIZE(earlywkup_sleep));
++		if (READ_ONCE(deep_breadcrumb) && bc_base) {
++			writel(0xc2010004U, bc_base + 0xf20U);
++			dsb(sy);
++		}
+ 		if (!READ_ONCE(deep_skip_save))
+ 			exynos9610_pm_run_seq(save_sleep, ARRAY_SIZE(save_sleep));
+ 		early_wakeup_count++;
+ 	} else {
+ 		if (!READ_ONCE(deep_skip_enter))
+ 			exynos9610_pm_run_seq(exit_sleep, ARRAY_SIZE(exit_sleep));
++		if (READ_ONCE(deep_breadcrumb) && bc_base) {
++			writel(0xc2010004U, bc_base + 0xf20U);
++			dsb(sy);
++		}
+ 		if (!READ_ONCE(deep_skip_save))
+ 			exynos9610_pm_run_seq(save_sleep, ARRAY_SIZE(save_sleep));
+ 		sleep_count++;
+ 	}
++	if (READ_ONCE(deep_breadcrumb) && bc_base) {
++		writel(0xc2010005U, bc_base + 0xf20U);
++		dsb(sy);
++	}
++	if (READ_ONCE(deep_reboot_stage) == 3)
++		emergency_restart();
+ 	if (pmu_base) {
+ 		pr_info("exynos9610-pm: resume early=%d ret=%d step=%d l2opt=0x%08x/0x%08x conn=0x%08x cp=0x%08x gnss=0x%08x wlbt=0x%08x wkm=0x%08x eintm=0x%08x wkstat=0x%08x wkstat2=0x%08x\n",
+ 			early_wakeup, READ_ONCE(deep_ret),
+@@ -521,6 +546,11 @@
+ 		if (READ_ONCE(deep_breadcrumb) && bc_base) {
+ 			writel(0xc201beefU, bc_base + 0xf04U);
+ 			writel(0xc2010001U, bc_base + 0xf00U);
++			writel(0x0U, bc_base + 0xf10U);
++			writel(0x0U, bc_base + 0xf14U);
++			writel(0x0U, bc_base + 0xf18U);
++			writel(0x0U, bc_base + 0xf1cU);
++			writel(0x0U, bc_base + 0xf20U);
+ 			dsb(sy);
+ 		}
+ 		if (READ_ONCE(deep_test_early_wkup))
+@@ -530,6 +560,17 @@
+ 		else
+ 			ret = cpu_suspend(READ_ONCE(deep_psci_param),
+ 					  exynos9610_pm_finisher);
++		if (READ_ONCE(deep_breadcrumb) && bc_base) {
++			writel(0xc2010001U, bc_base + 0xf20U);
++			writel((u32)ret, bc_base + 0xf10U);
++			writel(pmu_base ? readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT) : 0,
++			       bc_base + 0xf14U);
++			writel(pmu_base ? readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT2) : 0,
++			       bc_base + 0xf18U);
++			writel(pmu_base ? readl(pmu_base + EXYNOS9610_PMU_CONN_REQ) : 0,
++			       bc_base + 0xf1cU);
++			dsb(sy);
++		}
+ 		if (cl0_seq) {
+ 			u32 v = readl(pmu_base + 0x2488U);
+ 
+@@ -539,11 +580,18 @@
+ 		}
+ 		if (clr_cfg)
+ 			writel((saved_cfg & ~0xfU) | 0xfU, pmu_base + 0x2000);
+-		if (READ_ONCE(deep_reboot_after_psci))
++		if (READ_ONCE(deep_reboot_after_psci) ||
++		    READ_ONCE(deep_reboot_stage) == 1)
+ 			emergency_restart();
+ 	}
+ 
+ 	cpu_pm_exit();
++	if (READ_ONCE(deep_breadcrumb) && bc_base) {
++		writel(0xc2010002U, bc_base + 0xf20U);
++		dsb(sy);
++	}
++	if (READ_ONCE(deep_reboot_stage) == 2)
++		emergency_restart();
+ 
+ 	WRITE_ONCE(deep_ret, ret);
+ 	early_wakeup = !!ret;
+@@ -638,6 +686,8 @@
+ module_param(deep_use_psci_enter, bool, 0644);
+ module_param(deep_test_early_wkup, bool, 0644);
+ module_param(deep_reboot_after_psci, bool, 0644);
++module_param(deep_skip_bit30, bool, 0644);
++module_param(deep_reboot_stage, int, 0644);
+ module_param(deep_psci_param, uint, 0644);
+ module_param(deep_wkmask, uint, 0644);
+ module_param(deep_max_enter, int, 0644);
+@@ -687,8 +737,11 @@
+ 	exynos9610_pm_aux_map(hwacg_aux, ARRAY_SIZE(hwacg_aux));
+ 	bc_base = ioremap(0xf9f0f000U, 0x1000U);
+ 	if (bc_base) {
+-		pr_info("exynos9610-pm: prev_bc=0x%08x arm=0x%08x\n",
+-			readl(bc_base + 0xf00U), readl(bc_base + 0xf04U));
++		pr_info("exynos9610-pm: prev_bc=0x%08x arm=0x%08x stg=0x%08x ret=%d wk=0x%08x wk2=0x%08x conn=0x%08x\n",
++			readl(bc_base + 0xf00U), readl(bc_base + 0xf04U),
++			readl(bc_base + 0xf20U), (int)readl(bc_base + 0xf10U),
++			readl(bc_base + 0xf14U), readl(bc_base + 0xf18U),
++			readl(bc_base + 0xf1cU));
+ 		writel(0, bc_base + 0xf04U);
+ 	}
+ 
