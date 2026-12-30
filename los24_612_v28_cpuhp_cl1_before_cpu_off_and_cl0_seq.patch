@@ -1,0 +1,223 @@
+--- a/kernel-6.12/arch/arm64/kernel/psci.c
++++ b/kernel-6.12/arch/arm64/kernel/psci.c
+@@ -13,6 +13,7 @@
+ #include <linux/smp.h>
+ #include <linux/delay.h>
+ #include <linux/psci.h>
++#include <linux/io.h>
+ #include <linux/mm.h>
+ 
+ #include <uapi/linux/psci.h>
+@@ -74,8 +75,11 @@
+ }
+ 
+ bool exynos9610_cpu_off_affl1;
++bool exynos9610_pre_cpu_off;
++void __iomem *exynos9610_psci_pmu_base;
+ unsigned int exynos9610_last_off_cpu;
+ u32 exynos9610_last_off_state;
++u32 exynos9610_last_pre_off;
+ 
+ static void cpu_psci_cpu_die(unsigned int cpu)
+ {
+@@ -85,12 +89,15 @@
+ 	 */
+ 	u32 state = PSCI_POWER_STATE_TYPE_POWER_DOWN <<
+ 		    PSCI_0_2_POWER_STATE_TYPE_SHIFT;
++	bool is_cl1 = !!(cpu_logical_map(cpu) & ~0xffUL);
++	bool affl1 = READ_ONCE(exynos9610_cpu_off_affl1);
++	bool pre_off = READ_ONCE(exynos9610_pre_cpu_off);
++	bool last = false;
+ 
+-	if (READ_ONCE(exynos9610_cpu_off_affl1) &&
+-	    (cpu_logical_map(cpu) & ~0xffUL)) {
++	if (is_cl1 && (affl1 || pre_off)) {
+ 		unsigned int other;
+-		bool last = true;
+ 
++		last = true;
+ 		for_each_online_cpu(other) {
+ 			if (other != cpu &&
+ 			    (cpu_logical_map(other) & ~0xffUL) ==
+@@ -99,8 +106,39 @@
+ 				break;
+ 			}
+ 		}
+-		if (last)
++		if (last && affl1)
+ 			state |= 1U << PSCI_0_2_POWER_STATE_AFFL_SHIFT;
++	}
++
++	if (pre_off) {
++		void __iomem *pmu = READ_ONCE(exynos9610_psci_pmu_base);
++		unsigned int core = cpu_logical_map(cpu) & 0xffUL;
++
++		if (pmu && core < 4) {
++			u32 cfg_off = (is_cl1 ? 0x2200U : 0x2000U) +
++				      core * 0x80U;
++			u32 rec = cfg_off;
++			u32 v;
++
++			v = readl(pmu + cfg_off);
++			writel(v & ~0xfU, pmu + cfg_off);
++
++			if (is_cl1 && last) {
++				u32 seq_stat;
++
++				v = readl(pmu + 0x1424U);
++				writel(v & ~0xfU, pmu + 0x1424U);
++
++				v = readl(pmu + 0x24a8U);
++				v |= 1U << 0;
++				writel(v, pmu + 0x24a8U);
++				v &= ~(1U << 4);
++				writel(v, pmu + 0x24a8U);
++				seq_stat = readl(pmu + 0x24a4U);
++				rec |= 0x10000U | ((seq_stat & 0xffU) << 24);
++			}
++			WRITE_ONCE(exynos9610_last_pre_off, rec);
++		}
+ 	}
+ 
+ 	WRITE_ONCE(exynos9610_last_off_cpu, cpu);
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -58,11 +58,16 @@
+ static bool deep_apply_osc_div;
+ static bool deep_apply_clkdiv;
+ extern bool exynos9610_cpu_off_affl1;
++extern bool exynos9610_pre_cpu_off;
++extern void __iomem *exynos9610_psci_pmu_base;
+ extern unsigned int exynos9610_last_off_cpu;
+ extern u32 exynos9610_last_off_state;
++extern u32 exynos9610_last_pre_off;
+ static bool deep_apply_hwacg;
+ static bool deep_clear_cpu0_cfg;
+ static bool deep_cpu_off_affl1;
++static bool deep_pre_cpu_off;
++static bool deep_cl0_seq_off;
+ static bool deep_breadcrumb;
+ static void __iomem *bc_base;
+ static bool deep_skip_wkmask;
+@@ -442,7 +447,7 @@
+ 			exynos9610_pm_run_seq(save_sleep, ARRAY_SIZE(save_sleep));
+ 		sleep_count++;
+ 	}
+-	if (pmu_base)
++	if (pmu_base) {
+ 		pr_info("exynos9610-pm: resume early=%d ret=%d step=%d l2opt=0x%08x/0x%08x conn=0x%08x cp=0x%08x gnss=0x%08x wlbt=0x%08x wkm=0x%08x eintm=0x%08x wkstat=0x%08x wkstat2=0x%08x\n",
+ 			early_wakeup, READ_ONCE(deep_ret),
+ 			READ_ONCE(deep_last_step),
+@@ -454,6 +459,13 @@
+ 			readl(pmu_base + 0x0650),
+ 			readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT),
+ 			readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT2));
++		pr_info("exynos9610-pm: resume seq0=0x%x/0x%x seq1=0x%x/0x%x pwr=0x%x/0x%x cseq=0x%x/0x%x cmif=0x%x/0x%x\n",
++			readl(pmu_base + 0x2488U), readl(pmu_base + 0x2484U),
++			readl(pmu_base + 0x24a8U), readl(pmu_base + 0x24a4U),
++			readl(pmu_base + 0x1420U), readl(pmu_base + 0x1424U),
++			readl(pmu_base + 0x0200U), readl(pmu_base + 0x0204U),
++			readl(pmu_base + 0x0240U), readl(pmu_base + 0x0244U));
++	}
+ }
+ 
+ static struct syscore_ops exynos9610_pm_syscore_ops = {
+@@ -483,15 +495,28 @@
+ 		return ret;
+ 
+ 	WRITE_ONCE(exynos9610_cpu_off_affl1, READ_ONCE(deep_cpu_off_affl1));
++	WRITE_ONCE(exynos9610_pre_cpu_off, READ_ONCE(deep_pre_cpu_off));
+ 	if (READ_ONCE(deep_skip_psci)) {
+ 		ret = -EINTR;
+ 	} else {
+-		u32 saved_cfg = 0;
++		u32 saved_cfg = 0, saved_cl0_pwr = 0, saved_cl0_seq = 0;
+ 		bool clr_cfg = READ_ONCE(deep_clear_cpu0_cfg) && pmu_base;
++		bool cl0_seq = READ_ONCE(deep_cl0_seq_off) && pmu_base;
+ 
+ 		if (clr_cfg) {
+ 			saved_cfg = readl(pmu_base + 0x2000);
+ 			writel(saved_cfg & ~0xfU, pmu_base + 0x2000);
++		}
++		if (cl0_seq) {
++			u32 v;
++
++			saved_cl0_pwr = readl(pmu_base + 0x1420U);
++			saved_cl0_seq = readl(pmu_base + 0x2488U);
++			writel(saved_cl0_pwr & ~0xfU, pmu_base + 0x1420U);
++			v = saved_cl0_seq | BIT(0);
++			writel(v, pmu_base + 0x2488U);
++			v &= ~BIT(4);
++			writel(v, pmu_base + 0x2488U);
+ 		}
+ 		if (READ_ONCE(deep_breadcrumb) && bc_base) {
+ 			writel(0xc201beefU, bc_base + 0xf04U);
+@@ -505,6 +530,13 @@
+ 		else
+ 			ret = cpu_suspend(READ_ONCE(deep_psci_param),
+ 					  exynos9610_pm_finisher);
++		if (cl0_seq) {
++			u32 v = readl(pmu_base + 0x2488U);
++
++			writel(saved_cl0_pwr, pmu_base + 0x1420U);
++			writel(v | BIT(4), pmu_base + 0x2488U);
++			writel(saved_cl0_seq, pmu_base + 0x2488U);
++		}
+ 		if (clr_cfg)
+ 			writel((saved_cfg & ~0xfU) | 0xfU, pmu_base + 0x2000);
+ 		if (READ_ONCE(deep_reboot_after_psci))
+@@ -534,6 +566,7 @@
+ 		return ret;
+ 
+ 	WRITE_ONCE(exynos9610_cpu_off_affl1, READ_ONCE(deep_cpu_off_affl1));
++	WRITE_ONCE(exynos9610_pre_cpu_off, READ_ONCE(deep_pre_cpu_off));
+ 	if (want && !deep_registered) {
+ 		if (!pmu_base || !psci_ops.cpu_suspend)
+ 			return -ENODEV;
+@@ -582,9 +615,25 @@
+ 	.get = param_get_bool,
+ };
+ module_param_cb(deep_cpu_off_affl1, &affl1_ops, &deep_cpu_off_affl1, 0644);
++static int exynos9610_pm_set_pre_off(const char *val,
++				     const struct kernel_param *kp)
++{
++	int ret = param_set_bool(val, kp);
++
++	if (!ret)
++		WRITE_ONCE(exynos9610_pre_cpu_off, deep_pre_cpu_off);
++	return ret;
++}
++static const struct kernel_param_ops pre_off_ops = {
++	.set = exynos9610_pm_set_pre_off,
++	.get = param_get_bool,
++};
++module_param_cb(deep_pre_cpu_off, &pre_off_ops, &deep_pre_cpu_off, 0644);
++module_param(deep_cl0_seq_off, bool, 0644);
+ module_param(deep_breadcrumb, bool, 0644);
+ module_param_named(last_off_cpu, exynos9610_last_off_cpu, uint, 0444);
+ module_param_named(last_off_state, exynos9610_last_off_state, uint, 0444);
++module_param_named(last_pre_off, exynos9610_last_pre_off, uint, 0444);
+ module_param(deep_skip_wkmask, bool, 0644);
+ module_param(deep_use_psci_enter, bool, 0644);
+ module_param(deep_test_early_wkup, bool, 0644);
+@@ -632,6 +681,7 @@
+ 	pmu_base = exynos9610_pm_get_va(EXYNOS9610_PMU_BASE);
+ 	if (!pmu_base)
+ 		return -ENODEV;
++	WRITE_ONCE(exynos9610_psci_pmu_base, pmu_base);
+ 
+ 	exynos9610_pm_aux_map(clkdiv_aux, ARRAY_SIZE(clkdiv_aux));
+ 	exynos9610_pm_aux_map(hwacg_aux, ARRAY_SIZE(hwacg_aux));
+@@ -642,6 +692,12 @@
+ 		writel(0, bc_base + 0xf04U);
+ 	}
+ 
++	pr_info("exynos9610-pm: seq0=0x%x/0x%x seq1=0x%x/0x%x pwr=0x%x/0x%x cseq=0x%x/0x%x cmif=0x%x/0x%x\n",
++		readl(pmu_base + 0x2488U), readl(pmu_base + 0x2484U),
++		readl(pmu_base + 0x24a8U), readl(pmu_base + 0x24a4U),
++		readl(pmu_base + 0x1420U), readl(pmu_base + 0x1424U),
++		readl(pmu_base + 0x0200U), readl(pmu_base + 0x0204U),
++		readl(pmu_base + 0x0240U), readl(pmu_base + 0x0244U));
+ 	pr_info("exynos9610-pm: clkdiv=0x%x/0x%x pd=0x%x/0x%x/0x%x/0x%x/0x%x/0x%x/0x%x/0x%x idle_ip=0x%08x/0x%08x/0x%08x/0x%08x\n",
+ 		clkdiv_aux[0].va ? readl(clkdiv_aux[0].va + clkdiv_aux[0].off) : 0,
+ 		clkdiv_aux[1].va ? readl(clkdiv_aux[1].va + clkdiv_aux[1].off) : 0,
