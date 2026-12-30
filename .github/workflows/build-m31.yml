@@ -159,6 +159,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v24 deep CPU_OPTION and NONCPU_OPTION patch
+        run: |
+          if [ -f los24_612_v24_deep_cpuopt_fix.patch ]; then
+            git apply --check los24_612_v24_deep_cpuopt_fix.patch
+            git apply los24_612_v24_deep_cpuopt_fix.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v24_deep_cpuopt_fix.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         run: |
