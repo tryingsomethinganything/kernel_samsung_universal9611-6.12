@@ -214,6 +214,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v29 skip WAKEUP_MASK bit30 and post-PSCI stage trace patch
+        run: |
+          if [ -f los24_612_v29_deep_skip_bit30_and_post_psci_trace.patch ]; then
+            git apply --check los24_612_v29_deep_skip_bit30_and_post_psci_trace.patch
+            git apply los24_612_v29_deep_skip_bit30_and_post_psci_trace.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v29_deep_skip_bit30_and_post_psci_trace.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         run: |
