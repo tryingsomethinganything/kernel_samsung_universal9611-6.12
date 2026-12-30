@@ -1,0 +1,165 @@
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -75,7 +75,10 @@
+ static bool deep_test_early_wkup;
+ static bool deep_reboot_after_psci;
+ static bool deep_skip_bit30;
++static bool deep_skip_bit30_all;
+ static int deep_reboot_stage;
++static int deep_max_calls;
++static unsigned int deep_enter_calls;
+ static unsigned int deep_psci_param = EXYNOS9610_PSCI_SYS_SLEEP;
+ static unsigned int deep_wkmask = 0xd0097e7eU;
+ static int deep_max_enter = -1;
+@@ -351,11 +354,17 @@
+ 			exynos9610_pm_wait(s);
+ 			break;
+ 		case PMUCAL_WRITE:
+-			if (READ_ONCE(deep_skip_bit30) &&
+-			    s->base_pa == EXYNOS9610_PMU_BASE &&
+-			    s->offset == EXYNOS9610_PMU_WAKEUP_MASK &&
+-			    (s->mask & BIT(30)))
+-				break;
++			if (s->base_pa == EXYNOS9610_PMU_BASE &&
++			    (s->mask & BIT(30))) {
++				if (READ_ONCE(deep_skip_bit30) &&
++				    s->offset == EXYNOS9610_PMU_WAKEUP_MASK)
++					break;
++				if (READ_ONCE(deep_skip_bit30_all) &&
++				    (s->offset == EXYNOS9610_PMU_WAKEUP_MASK ||
++				     s->offset == 0x0628U ||
++				     s->offset == 0x0638U))
++					break;
++			}
+ 			exynos9610_pm_write(s);
+ 			break;
+ 		default:
+@@ -498,6 +507,14 @@
+ 	.resume  = exynos9610_pm_syscore_resume,
+ };
+ 
++void exynos9610_kp_trace(u32 val)
++{
++	if (READ_ONCE(deep_breadcrumb) && bc_base) {
++		writel(val, bc_base + 0xf24U);
++		dsb(sy);
++	}
++}
++
+ static noinstr int exynos9610_pm_finisher(unsigned long arg)
+ {
+ 	phys_addr_t pa_cpu_resume = __pa_symbol_nodebug((unsigned long)cpu_resume);
+@@ -514,6 +531,11 @@
+ 
+ 	if (!psci_ops.cpu_suspend)
+ 		return -EOPNOTSUPP;
++
++	if (READ_ONCE(deep_max_calls) > 0 &&
++	    (int)READ_ONCE(deep_enter_calls) >= READ_ONCE(deep_max_calls))
++		return -EBUSY;
++	deep_enter_calls++;
+ 
+ 	ret = cpu_pm_enter();
+ 	if (ret)
+@@ -551,6 +573,8 @@
+ 			writel(0x0U, bc_base + 0xf18U);
+ 			writel(0x0U, bc_base + 0xf1cU);
+ 			writel(0x0U, bc_base + 0xf20U);
++			writel(0x0U, bc_base + 0xf24U);
++			writel(deep_enter_calls, bc_base + 0xf28U);
+ 			dsb(sy);
+ 		}
+ 		if (READ_ONCE(deep_test_early_wkup))
+@@ -687,7 +711,10 @@
+ module_param(deep_test_early_wkup, bool, 0644);
+ module_param(deep_reboot_after_psci, bool, 0644);
+ module_param(deep_skip_bit30, bool, 0644);
++module_param(deep_skip_bit30_all, bool, 0644);
+ module_param(deep_reboot_stage, int, 0644);
++module_param(deep_max_calls, int, 0644);
++module_param(deep_enter_calls, uint, 0444);
+ module_param(deep_psci_param, uint, 0644);
+ module_param(deep_wkmask, uint, 0644);
+ module_param(deep_max_enter, int, 0644);
+@@ -737,12 +764,14 @@
+ 	exynos9610_pm_aux_map(hwacg_aux, ARRAY_SIZE(hwacg_aux));
+ 	bc_base = ioremap(0xf9f0f000U, 0x1000U);
+ 	if (bc_base) {
+-		pr_info("exynos9610-pm: prev_bc=0x%08x arm=0x%08x stg=0x%08x ret=%d wk=0x%08x wk2=0x%08x conn=0x%08x\n",
++		pr_info("exynos9610-pm: prev_bc=0x%08x arm=0x%08x stg=0x%08x kp=0x%08x calls=%u ret=%d wk=0x%08x wk2=0x%08x conn=0x%08x\n",
+ 			readl(bc_base + 0xf00U), readl(bc_base + 0xf04U),
+-			readl(bc_base + 0xf20U), (int)readl(bc_base + 0xf10U),
++			readl(bc_base + 0xf20U), readl(bc_base + 0xf24U),
++			readl(bc_base + 0xf28U), (int)readl(bc_base + 0xf10U),
+ 			readl(bc_base + 0xf14U), readl(bc_base + 0xf18U),
+ 			readl(bc_base + 0xf1cU));
+ 		writel(0, bc_base + 0xf04U);
++		writel(0, bc_base + 0xf28U);
+ 	}
+ 
+ 	pr_info("exynos9610-pm: seq0=0x%x/0x%x seq1=0x%x/0x%x pwr=0x%x/0x%x cseq=0x%x/0x%x cmif=0x%x/0x%x\n",
+--- a/kernel-6.12/kernel/power/suspend.c
++++ b/kernel-6.12/kernel/power/suspend.c
+@@ -37,6 +37,12 @@
+ 
+ #include "power.h"
+ 
++#ifdef CONFIG_EXYNOS9610_PM
++extern void exynos9610_kp_trace(u32 val);
++#else
++static inline void exynos9610_kp_trace(u32 val) {}
++#endif
++
+ const char * const pm_labels[] = {
+ 	[PM_SUSPEND_TO_IDLE] = "freeze",
+ 	[PM_SUSPEND_STANDBY] = "standby",
+@@ -477,25 +483,35 @@
+ 			error = -EBUSY;
+ 		}
+ 		syscore_resume();
++		if (state == PM_SUSPEND_MEM)
++			exynos9610_kp_trace(0xc3010001U);
+ 	}
+ 
+ 	system_state = SYSTEM_RUNNING;
+ 
+ 	arch_suspend_enable_irqs();
++	if (state == PM_SUSPEND_MEM)
++		exynos9610_kp_trace(0xc3010002U);
+ 	BUG_ON(irqs_disabled());
+ 
+  Enable_cpus:
+ 	pm_sleep_enable_secondary_cpus();
++	if (state == PM_SUSPEND_MEM)
++		exynos9610_kp_trace(0xc3010003U);
+ 
+  Platform_wake:
+ 	platform_resume_noirq(state);
+ 	dpm_resume_noirq(PMSG_RESUME);
++	if (state == PM_SUSPEND_MEM)
++		exynos9610_kp_trace(0xc3010004U);
+ 
+  Platform_early_resume:
+ 	platform_resume_early(state);
+ 
+  Devices_early_resume:
+ 	dpm_resume_early(PMSG_RESUME);
++	if (state == PM_SUSPEND_MEM)
++		exynos9610_kp_trace(0xc3010005U);
+ 
+  Platform_finish:
+ 	platform_resume_finish(state);
+@@ -543,9 +559,13 @@
+  Resume_devices:
+ 	suspend_test_start();
+ 	dpm_resume_end(PMSG_RESUME);
++	if (state == PM_SUSPEND_MEM)
++		exynos9610_kp_trace(0xc3010006U);
+ 	suspend_test_finish("resume devices");
+ 	trace_suspend_resume(TPS("resume_console"), state, true);
+ 	resume_console();
++	if (state == PM_SUSPEND_MEM)
++		exynos9610_kp_trace(0xc3010007U);
+ 	trace_suspend_resume(TPS("resume_console"), state, false);
+ 
+  Close:
