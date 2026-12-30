@@ -1,0 +1,141 @@
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -56,6 +56,8 @@
+ static bool deep_apply_l2opt;
+ static bool deep_apply_cpuopt;
+ static bool deep_apply_osc_div;
++static bool deep_apply_clkdiv;
++static bool deep_apply_hwacg;
+ static bool deep_clear_cpu0_cfg;
+ static bool deep_skip_wkmask;
+ static bool deep_use_psci_enter;
+@@ -69,6 +71,83 @@
+ static unsigned long sleep_count;
+ static unsigned long early_wakeup_count;
+ 
++struct exynos9610_pm_aux {
++	u32 base_pa;
++	u32 off;
++	u32 mask;
++	u32 val;
++	u32 pd_stat_off; /* 0 = always-on */
++	void __iomem *va;
++};
++
++static struct exynos9610_pm_aux clkdiv_aux[] = {
++	{ 0x10900000U, 0x0840U, 0x1ffU, 0x1U, 0x0000U, NULL }, /* CPUCL0_CLKDIV2PH */
++	{ 0x10800000U, 0x0840U, 0x1ffU, 0x1U, 0x0000U, NULL }, /* CPUCL1_CLKDIV2PH */
++	{ 0x11430000U, 0x0840U, 0x1ffU, 0x1U, 0x4064U, NULL }, /* G3D_CLKDIV2PH */
++};
++
++static struct exynos9610_pm_aux hwacg_aux[] = {
++	/* SYSREG_* HWACG */
++	{ 0x14511000U, 0x0000U, U32_MAX, U32_MAX, 0x4024U, NULL }, /* CAM */
++	{ 0x14510000U, 0x0108U, U32_MAX, 0x0U,    0x4024U, NULL }, /* CAM */
++	{ 0x12e10000U, 0x0104U, U32_MAX, U32_MAX, 0x4044U, NULL }, /* G2D */
++	{ 0x12e10000U, 0x0108U, U32_MAX, 0x0U,    0x4044U, NULL }, /* G2D */
++	{ 0x11410000U, 0x0104U, U32_MAX, U32_MAX, 0x4064U, NULL }, /* G3D */
++	{ 0x14711000U, 0x0000U, U32_MAX, U32_MAX, 0x4084U, NULL }, /* ISP */
++	{ 0x14710000U, 0x0108U, U32_MAX, 0x0U,    0x4084U, NULL }, /* ISP */
++	{ 0x12c10000U, 0x0104U, U32_MAX, U32_MAX, 0x40a4U, NULL }, /* MFC */
++	{ 0x12c10000U, 0x0108U, U32_MAX, 0x0U,    0x40a4U, NULL }, /* MFC */
++	{ 0x13010000U, 0x0104U, U32_MAX, U32_MAX, 0x40c4U, NULL }, /* USB */
++	{ 0x10c10000U, 0x0104U, U32_MAX, U32_MAX, 0x40e4U, NULL }, /* VIPX1 */
++	{ 0x10c10000U, 0x0108U, U32_MAX, 0x0U,    0x40e4U, NULL }, /* VIPX1 */
++	{ 0x10e10000U, 0x0104U, U32_MAX, U32_MAX, 0x40e4U, NULL }, /* VIPX2 */
++	{ 0x10e10000U, 0x0108U, U32_MAX, 0x0U,    0x40e4U, NULL }, /* VIPX2 */
++	/* DPU / DPP / IDMA dynamic clock gating (DISPAUD PD) */
++	{ 0x14891000U, 0x0a54U, 0x1U,        0x1U,        0x4004U, NULL }, /* DPP_G0 */
++	{ 0x14892000U, 0x0a54U, 0x1U,        0x1U,        0x4004U, NULL }, /* DPP_G1 */
++	{ 0x14895000U, 0x0a54U, 0x1U,        0x1U,        0x4004U, NULL }, /* DPP_GF */
++	{ 0x14896000U, 0x0a54U, 0x7fU,       0x7fU,       0x4004U, NULL }, /* DPP_VG */
++	{ 0x14880000U, 0x0014U, 0x1fffffffU, 0x1fffffffU, 0x4004U, NULL }, /* DPU_DMA_GLB */
++	{ 0x14881000U, 0x0058U, 0x7ffffffU,  0x7ffffffU,  0x4004U, NULL }, /* IDMA_G0 */
++	{ 0x14882000U, 0x0058U, 0x7ffffffU,  0x7ffffffU,  0x4004U, NULL }, /* IDMA_G1 */
++	{ 0x14883000U, 0x0058U, 0x7ffffffU,  0x7ffffffU,  0x4004U, NULL }, /* IDMA_VG */
++	{ 0x14884000U, 0x0058U, 0x7ffffffU,  0x7ffffffU,  0x4004U, NULL }, /* IDMA_GF */
++};
++
++static void exynos9610_pm_aux_map(struct exynos9610_pm_aux *tbl, size_t n)
++{
++	size_t i;
++
++	for (i = 0; i < n; i++)
++		tbl[i].va = ioremap(tbl[i].base_pa, 0x1000U);
++}
++
++static bool exynos9610_pm_pd_on(u32 pd_stat_off)
++{
++	if (!pd_stat_off)
++		return true;
++	return pmu_base && ((readl(pmu_base + pd_stat_off) & 0xfU) == 0xfU);
++}
++
++static void exynos9610_pm_aux_apply(struct exynos9610_pm_aux *tbl, size_t n)
++{
++	size_t i;
++
++	for (i = 0; i < n; i++) {
++		u32 v;
++
++		if (!tbl[i].va || !exynos9610_pm_pd_on(tbl[i].pd_stat_off))
++			continue;
++		if (tbl[i].mask == U32_MAX) {
++			writel(tbl[i].val, tbl[i].va + tbl[i].off);
++		} else {
++			v = readl(tbl[i].va + tbl[i].off);
++			v = (v & ~tbl[i].mask) | (tbl[i].val & tbl[i].mask);
++			writel(v, tbl[i].va + tbl[i].off);
++		}
++	}
++}
++
+ static void __iomem *exynos9610_pm_get_va(u32 base_pa)
+ {
+ 	unsigned int i;
+@@ -318,6 +397,10 @@
+ 			v = (v & ~0x3ffU) | 0xffU;
+ 			writel(v, pmu_base + 0x0c14);
+ 		}
++		if (READ_ONCE(deep_apply_clkdiv))
++			exynos9610_pm_aux_apply(clkdiv_aux, ARRAY_SIZE(clkdiv_aux));
++		if (READ_ONCE(deep_apply_hwacg))
++			exynos9610_pm_aux_apply(hwacg_aux, ARRAY_SIZE(hwacg_aux));
+ 		if (!READ_ONCE(deep_skip_wkmask)) {
+ 			writel(READ_ONCE(deep_wkmask), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK);
+ 			writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
+@@ -469,6 +552,8 @@
+ module_param(deep_apply_l2opt, bool, 0644);
+ module_param(deep_apply_cpuopt, bool, 0644);
+ module_param(deep_apply_osc_div, bool, 0644);
++module_param(deep_apply_clkdiv, bool, 0644);
++module_param(deep_apply_hwacg, bool, 0644);
+ module_param(deep_clear_cpu0_cfg, bool, 0644);
+ module_param(deep_skip_wkmask, bool, 0644);
+ module_param(deep_use_psci_enter, bool, 0644);
+@@ -518,6 +603,25 @@
+ 	if (!pmu_base)
+ 		return -ENODEV;
+ 
++	exynos9610_pm_aux_map(clkdiv_aux, ARRAY_SIZE(clkdiv_aux));
++	exynos9610_pm_aux_map(hwacg_aux, ARRAY_SIZE(hwacg_aux));
++
++	pr_info("exynos9610-pm: clkdiv=0x%x/0x%x pd=0x%x/0x%x/0x%x/0x%x/0x%x/0x%x/0x%x/0x%x idle_ip=0x%08x/0x%08x/0x%08x/0x%08x\n",
++		clkdiv_aux[0].va ? readl(clkdiv_aux[0].va + clkdiv_aux[0].off) : 0,
++		clkdiv_aux[1].va ? readl(clkdiv_aux[1].va + clkdiv_aux[1].off) : 0,
++		readl(pmu_base + 0x4004U) & 0xfU,
++		readl(pmu_base + 0x4024U) & 0xfU,
++		readl(pmu_base + 0x4044U) & 0xfU,
++		readl(pmu_base + 0x4064U) & 0xfU,
++		readl(pmu_base + 0x4084U) & 0xfU,
++		readl(pmu_base + 0x40a4U) & 0xfU,
++		readl(pmu_base + 0x40c4U) & 0xfU,
++		readl(pmu_base + 0x40e4U) & 0xfU,
++		readl(pmu_base + 0x03e0U),
++		readl(pmu_base + 0x03e4U),
++		readl(pmu_base + 0x03e8U),
++		readl(pmu_base + 0x03ecU));
++
+ 	if (enable_deep && psci_ops.cpu_suspend) {
+ 		register_syscore_ops(&exynos9610_pm_syscore_ops);
+ 		suspend_set_ops(&exynos9610_pm_ops);
