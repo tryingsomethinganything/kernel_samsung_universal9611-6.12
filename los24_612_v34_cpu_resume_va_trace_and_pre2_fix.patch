@@ -1,0 +1,212 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -155,8 +155,32 @@
+ 	.popsection
+ 
+ SYM_FUNC_START(_cpu_resume)
++	ldr_l	x9, exynos9610_bc_base
++	cbz	x9, 4f
++	ldr	w10, [x9, #0xf04]
++	movz	w11, #0xbeef
++	movk	w11, #0xc201, lsl #16
++	cmp	w10, w11
++	b.ne	4f
++	movz	w10, #0x5a5a
++	movk	w10, #0x5a5a, lsl #16
++	str	w10, [x9, #0xfcc]
++	dsb	sy
++4:
+ 	mov	x0, x19
+ 	bl	finalise_el2
++	ldr_l	x9, exynos9610_bc_base
++	cbz	x9, 5f
++	ldr	w10, [x9, #0xf04]
++	movz	w11, #0xbeef
++	movk	w11, #0xc201, lsl #16
++	cmp	w10, w11
++	b.ne	5f
++	movz	w10, #0x5a5a
++	movk	w10, #0x5a5a, lsl #16
++	str	w10, [x9, #0xfd0]
++	dsb	sy
++5:
+ 
+ 	mrs	x1, mpidr_el1
+ 	adr_l	x8, mpidr_hash		// x8 = struct mpidr_hash virt address
+@@ -175,10 +199,35 @@
+ 	/* load sp from context */
+ 	ldr	x2, [x0, #CPU_CTX_SP]
+ 	mov	sp, x2
++	ldr_l	x9, exynos9610_bc_base
++	cbz	x9, 6f
++	ldr	w10, [x9, #0xf04]
++	movz	w11, #0xbeef
++	movk	w11, #0xc201, lsl #16
++	cmp	w10, w11
++	b.ne	6f
++	movz	w10, #0x5a5a
++	movk	w10, #0x5a5a, lsl #16
++	str	w10, [x9, #0xfd4]
++	dsb	sy
++6:
+ 	/*
+ 	 * cpu_do_resume expects x0 to contain context address pointer
+ 	 */
+ 	bl	cpu_do_resume
++	ldr_l	x9, exynos9610_bc_base
++	cbz	x9, 7f
++	ldr	w10, [x9, #0xf04]
++	movz	w11, #0xbeef
++	movk	w11, #0xc201, lsl #16
++	cmp	w10, w11
++	b.ne	7f
++	movz	w10, #0x5a5a
++	movk	w10, #0x5a5a, lsl #16
++	str	w10, [x9, #0xfd8]
++	dsb	sy
++7:
++
+ 
+ #if defined(CONFIG_KASAN) && defined(CONFIG_KASAN_STACK)
+ 	mov	x0, sp
+--- a/kernel-6.12/arch/arm64/kernel/suspend.c
++++ b/kernel-6.12/arch/arm64/kernel/suspend.c
+@@ -19,6 +19,12 @@
+ #include <asm/smp_plat.h>
+ #include <asm/suspend.h>
+ 
++#ifdef CONFIG_EXYNOS9610_PM
++extern void exynos9610_cr_trace(u32 idx);
++#else
++static inline void exynos9610_cr_trace(u32 idx) {}
++#endif
++
+ /*
+  * This is allocated by cpu_suspend_init(), and used to store a pointer to
+  * the 'struct sleep_stack_data' the contains a particular CPUs state.
+@@ -156,7 +162,9 @@
+ 		ct_cpuidle_exit();
+ 	} else {
+ 		ct_cpuidle_exit();
++		exynos9610_cr_trace(7);
+ 		__cpu_suspend_exit();
++		exynos9610_cr_trace(8);
+ 	}
+ 
+ 	arm_cpuidle_restore_irq_context(&context);
+@@ -169,6 +177,7 @@
+ 	 * reenabled if it was enabled when core started shutdown.
+ 	 */
+ 	local_daif_restore(flags);
++	exynos9610_cr_trace(9);
+ 
+ 	return ret;
+ }
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -74,6 +74,7 @@
+ static bool deep_analog_eint;
+ static bool deep_clear_wkstat;
+ static bool deep_breadcrumb;
++void __iomem *exynos9610_bc_base;
+ static void __iomem *bc_base;
+ static void __iomem *gpa_base;
+ static unsigned int deep_wkmask2 = 0xffff00ffU;
+@@ -536,6 +537,21 @@
+ 	dsb(sy);
+ }
+ 
++void exynos9610_cr_trace(u32 idx)
++{
++	static const u32 offs[] = {
++		0xfc0U, 0xfc4U, 0xfc8U, 0xfccU, 0xfd0U,
++		0xfd4U, 0xfd8U, 0xfdcU, 0xfe4U, 0xfe8U,
++	};
++
++	if (!bc_base || !READ_ONCE(deep_breadcrumb) || idx >= ARRAY_SIZE(offs))
++		return;
++	if (readl(bc_base + 0xf04U) != 0xc201beefU)
++		return;
++	writel(0x5a5a5a5aU, bc_base + offs[idx]);
++	dsb(sy);
++}
++
+ void exynos9610_kp_trace(u32 val)
+ {
+ 	u32 idx = val & 0xffU;
+@@ -670,18 +686,20 @@
+ 				writel(readl(pmu_base + EXYNOS9610_PMU_WAKEUP_MASK),
+ 				       bc_base + 0xf58U);
+ 				writel(readl(pmu_base + 0x0650U), bc_base + 0xf5cU);
+-				writel(readl(pmu_base + 0x0200U), bc_base + 0xfa0U);
+-				writel(readl(pmu_base + 0x0240U), bc_base + 0xfa4U);
+-				writel(readl(pmu_base + 0x2608U), bc_base + 0xfa8U);
+-				writel(readl(pmu_base + 0x2628U), bc_base + 0xfacU);
++				writel(readl(pmu_base + 0x0200U), bc_base + 0xe00U);
++				writel(readl(pmu_base + 0x0240U), bc_base + 0xe04U);
++				writel(readl(pmu_base + 0x2608U), bc_base + 0xe08U);
++				writel(readl(pmu_base + 0x2628U), bc_base + 0xe0cU);
+ 				writel(readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT),
+-				       bc_base + 0xfb0U);
++				       bc_base + 0xe10U);
+ 				writel(readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT2),
+-				       bc_base + 0xfb4U);
++				       bc_base + 0xe14U);
+ 				writel(gpa_base ? readl(gpa_base + 0x80cU) : 0,
+-				       bc_base + 0xfb8U);
++				       bc_base + 0xe18U);
+ 				writel(gpa_base ? readl(gpa_base + 0xa04U) : 0,
+-				       bc_base + 0xfbcU);
++				       bc_base + 0xe1cU);
++				writel(saved_cseq, bc_base + 0xe20U);
++				writel(saved_cmif, bc_base + 0xe24U);
+ 			}
+ 			{
+ 				unsigned int j;
+@@ -690,9 +708,8 @@
+ 					writel(0x0U, bc_base + 0xf60U + j * 4U);
+ 				for (j = 0; j < 12; j++)
+ 					writel(0x0U, bc_base + 0xf80U + j * 4U);
+-				for (j = 0; j < 4; j++)
++				for (j = 0; j < 11; j++)
+ 					writel(0x0U, bc_base + 0xfc0U + j * 4U);
+-				writel(0x0U, bc_base + 0xfe0U);
+ 			}
+ 			dsb(sy);
+ 		}
+@@ -902,6 +919,7 @@
+ 	exynos9610_pm_aux_map(hwacg_aux, ARRAY_SIZE(hwacg_aux));
+ 	gpa_base = ioremap(0x11850000U, 0x1000U);
+ 	bc_base = ioremap(0xf9f1f000U, 0x1000U);
++	WRITE_ONCE(exynos9610_bc_base, bc_base);
+ 	if (bc_base) {
+ 		pr_info("exynos9610-pm: prev_bc=0x%08x arm=0x%08x stg=0x%08x kp=0x%08x calls=%u ret=%d wk=0x%08x wk2=0x%08x conn=0x%08x\n",
+ 			readl(bc_base + 0xf00U), readl(bc_base + 0xf04U),
+@@ -939,14 +957,22 @@
+ 			}
+ 			pr_info("exynos9610-pm: last_dev=%s\n", dname);
+ 		}
+-		pr_info("exynos9610-pm: pre2 cseq=0x%x cmif=0x%x l2=0x%x/0x%x wk=0x%x/0x%x flt1=0x%08x pend1=0x%08x cr=%d%d%d mode=0x%x\n",
+-			readl(bc_base + 0xfa0U), readl(bc_base + 0xfa4U),
+-			readl(bc_base + 0xfa8U), readl(bc_base + 0xfacU),
+-			readl(bc_base + 0xfb0U), readl(bc_base + 0xfb4U),
+-			readl(bc_base + 0xfb8U), readl(bc_base + 0xfbcU),
++		pr_info("exynos9610-pm: pre2 cseq=0x%x cmif=0x%x l2=0x%x/0x%x wk=0x%x/0x%x flt1=0x%08x pend1=0x%08x scseq=0x%x scmif=0x%x cr=%d%d%d%d%d%d%d%d%d%d mode=0x%x\n",
++			readl(bc_base + 0xe00U), readl(bc_base + 0xe04U),
++			readl(bc_base + 0xe08U), readl(bc_base + 0xe0cU),
++			readl(bc_base + 0xe10U), readl(bc_base + 0xe14U),
++			readl(bc_base + 0xe18U), readl(bc_base + 0xe1cU),
++			readl(bc_base + 0xe20U), readl(bc_base + 0xe24U),
+ 			hweight32(readl(bc_base + 0xfc0U)) >= 8,
+ 			hweight32(readl(bc_base + 0xfc4U)) >= 8,
+ 			hweight32(readl(bc_base + 0xfc8U)) >= 8,
++			hweight32(readl(bc_base + 0xfccU)) >= 8,
++			hweight32(readl(bc_base + 0xfd0U)) >= 8,
++			hweight32(readl(bc_base + 0xfd4U)) >= 8,
++			hweight32(readl(bc_base + 0xfd8U)) >= 8,
++			hweight32(readl(bc_base + 0xfdcU)) >= 8,
++			hweight32(readl(bc_base + 0xfe4U)) >= 8,
++			hweight32(readl(bc_base + 0xfe8U)) >= 8,
+ 			readl(bc_base + 0xfe0U));
+ 		writel(0, bc_base + 0xf04U);
+ 		writel(0, bc_base + 0xf28U);
