@@ -148,6 +148,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v23 fuelgauge poll and UFS default QoS patch
+        run: |
+          if [ -f los24_612_v23_fg_poll_and_ufs_default.patch ]; then
+            git apply --check los24_612_v23_fg_poll_and_ufs_default.patch
+            git apply los24_612_v23_fg_poll_and_ufs_default.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v23_fg_poll_and_ufs_default.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         run: |
