@@ -1,0 +1,165 @@
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -68,6 +68,8 @@
+ static bool deep_cpu_off_affl1;
+ static bool deep_pre_cpu_off;
+ static bool deep_cl0_seq_off;
++static bool deep_clear_cseq;
++static bool deep_clear_cmif;
+ static bool deep_breadcrumb;
+ static void __iomem *bc_base;
+ static bool deep_skip_wkmask;
+@@ -507,6 +509,25 @@
+ 	.resume  = exynos9610_pm_syscore_resume,
+ };
+ 
++void exynos9610_dpm_trace(const char *tag, const char *name)
++{
++	char buf[48];
++	u32 w[12];
++	unsigned int i;
++
++	if (!READ_ONCE(deep_breadcrumb) || !bc_base)
++		return;
++	if (pm_suspend_target_state != PM_SUSPEND_MEM)
++		return;
++
++	memset(buf, 0, sizeof(buf));
++	snprintf(buf, sizeof(buf), "%s%s", tag ? tag : "", name ? name : "");
++	memcpy(w, buf, sizeof(w));
++	for (i = 0; i < 12; i++)
++		writel(w[i], bc_base + 0xf80U + i * 4U);
++	dsb(sy);
++}
++
+ void exynos9610_kp_trace(u32 val)
+ {
+ 	u32 idx = val & 0xffU;
+@@ -554,8 +575,11 @@
+ 		ret = -EINTR;
+ 	} else {
+ 		u32 saved_cfg = 0, saved_cl0_pwr = 0, saved_cl0_seq = 0;
++		u32 saved_cseq = 0, saved_cmif = 0;
+ 		bool clr_cfg = READ_ONCE(deep_clear_cpu0_cfg) && pmu_base;
+ 		bool cl0_seq = READ_ONCE(deep_cl0_seq_off) && pmu_base;
++		bool clr_cseq = READ_ONCE(deep_clear_cseq) && pmu_base;
++		bool clr_cmif = READ_ONCE(deep_clear_cmif) && pmu_base;
+ 
+ 		if (clr_cfg) {
+ 			saved_cfg = readl(pmu_base + 0x2000);
+@@ -571,6 +595,14 @@
+ 			writel(v, pmu_base + 0x2488U);
+ 			v &= ~BIT(4);
+ 			writel(v, pmu_base + 0x2488U);
++		}
++		if (clr_cseq) {
++			saved_cseq = readl(pmu_base + 0x0200U);
++			writel(saved_cseq & ~BIT(16), pmu_base + 0x0200U);
++		}
++		if (clr_cmif) {
++			saved_cmif = readl(pmu_base + 0x0240U);
++			writel(saved_cmif & ~BIT(16), pmu_base + 0x0240U);
+ 		}
+ 		if (READ_ONCE(deep_breadcrumb) && bc_base) {
+ 			writel(0xc201beefU, bc_base + 0xf04U);
+@@ -612,6 +644,8 @@
+ 
+ 				for (j = 0; j < 7; j++)
+ 					writel(0x0U, bc_base + 0xf60U + j * 4U);
++				for (j = 0; j < 12; j++)
++					writel(0x0U, bc_base + 0xf80U + j * 4U);
+ 			}
+ 			dsb(sy);
+ 		}
+@@ -633,6 +667,10 @@
+ 			       bc_base + 0xf1cU);
+ 			dsb(sy);
+ 		}
++		if (clr_cmif)
++			writel(saved_cmif, pmu_base + 0x0240U);
++		if (clr_cseq)
++			writel(saved_cseq, pmu_base + 0x0200U);
+ 		if (cl0_seq) {
+ 			u32 v = readl(pmu_base + 0x2488U);
+ 
+@@ -740,6 +778,8 @@
+ };
+ module_param_cb(deep_pre_cpu_off, &pre_off_ops, &deep_pre_cpu_off, 0644);
+ module_param(deep_cl0_seq_off, bool, 0644);
++module_param(deep_clear_cseq, bool, 0644);
++module_param(deep_clear_cmif, bool, 0644);
+ module_param(deep_breadcrumb, bool, 0644);
+ module_param_named(last_off_cpu, exynos9610_last_off_cpu, uint, 0444);
+ module_param_named(last_off_state, exynos9610_last_off_state, uint, 0444);
+@@ -823,10 +863,28 @@
+ 			hweight32(readl(bc_base + 0xf70U)) >= 8,
+ 			hweight32(readl(bc_base + 0xf74U)) >= 8,
+ 			hweight32(readl(bc_base + 0xf78U)) >= 8);
++		{
++			char dname[48];
++			u32 w[12];
++			unsigned int j;
++
++			for (j = 0; j < 12; j++)
++				w[j] = readl(bc_base + 0xf80U + j * 4U);
++			memcpy(dname, w, sizeof(dname));
++			dname[47] = '\0';
++			for (j = 0; j < 47 && dname[j]; j++) {
++				if (dname[j] < 32 || dname[j] > 126)
++					dname[j] = '.';
++			}
++			pr_info("exynos9610-pm: last_dev=%s\n", dname);
++		}
+ 		writel(0, bc_base + 0xf04U);
+ 		writel(0, bc_base + 0xf28U);
+ 	}
+ 
++	pr_info("exynos9610-pm: copt=0x%x/0x%x wmif=0x%x wapm=0x%x\n",
++		readl(pmu_base + 0x0208U), readl(pmu_base + 0x0248U),
++		readl(pmu_base + 0x0628U), readl(pmu_base + 0x0638U));
+ 	pr_info("exynos9610-pm: seq0=0x%x/0x%x seq1=0x%x/0x%x pwr=0x%x/0x%x cseq=0x%x/0x%x cmif=0x%x/0x%x\n",
+ 		readl(pmu_base + 0x2488U), readl(pmu_base + 0x2484U),
+ 		readl(pmu_base + 0x24a8U), readl(pmu_base + 0x24a4U),
+--- a/kernel-6.12/drivers/base/power/main.c
++++ b/kernel-6.12/drivers/base/power/main.c
+@@ -41,6 +41,12 @@
+ 
+ #include "../base.h"
+ #include "power.h"
++
++#ifdef CONFIG_EXYNOS9610_PM
++extern void exynos9610_dpm_trace(const char *tag, const char *name);
++#else
++static inline void exynos9610_dpm_trace(const char *tag, const char *name) {}
++#endif
+ 
+ typedef int (*pm_callback_t)(struct device *);
+ 
+@@ -996,6 +1002,8 @@
+ 	}
+ 
+  End:
++	if (callback && state.event == PM_EVENT_RESUME)
++		exynos9610_dpm_trace("R:", dev_name(dev));
+ 	error = dpm_run_callback(callback, dev, state, info);
+ 
+ 	device_unlock(dev);
+@@ -1072,7 +1080,9 @@
+ 	if (async_error)
+ 		dpm_save_failed_step(SUSPEND_RESUME);
+ 
++	exynos9610_dpm_trace("@", "cpufreq");
+ 	cpufreq_resume();
++	exynos9610_dpm_trace("@", "devfreq");
+ 	devfreq_resume();
+ 	trace_suspend_resume(TPS("dpm_resume"), state.event, false);
+ }
+@@ -1112,6 +1122,8 @@
+ 	}
+ 
+ 	if (callback) {
++		if (state.event == PM_EVENT_RESUME)
++			exynos9610_dpm_trace("C:", dev_name(dev));
+ 		pm_dev_dbg(dev, state, info);
+ 		callback(dev);
+ 	}
