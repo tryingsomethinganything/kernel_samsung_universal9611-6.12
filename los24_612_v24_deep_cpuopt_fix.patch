@@ -1,0 +1,76 @@
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c	2026-12-30 09:36:08.704677246 +0530
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c	2026-12-30 09:36:08.704677246 +0530
+@@ -54,6 +54,8 @@
+ static bool deep_skip_enter;
+ static bool deep_skip_psci;
+ static bool deep_apply_l2opt;
++static bool deep_apply_cpuopt;
++static bool deep_apply_osc_div;
+ static bool deep_test_early_wkup;
+ static bool deep_reboot_after_psci;
+ static unsigned int deep_psci_param = EXYNOS9610_PSCI_SYS_SLEEP;
+@@ -276,7 +278,7 @@
+ 	early_wakeup = false;
+ 	WRITE_ONCE(deep_last_step, -1);
+ 	if (pmu_base) {
+-		if (READ_ONCE(deep_apply_l2opt)) {
++		if (READ_ONCE(deep_apply_l2opt) || READ_ONCE(deep_apply_cpuopt)) {
+ 			u32 l2;
+ 
+ 			l2 = readl(pmu_base + 0x2608);
+@@ -287,6 +289,32 @@
+ 			l2 = (l2 & ~(BIT(17) | BIT(16))) | BIT(16);
+ 			writel(l2, pmu_base + 0x2628);
+ 		}
++		if (READ_ONCE(deep_apply_cpuopt)) {
++			static const u32 cpu_opts[] = {
++				0x2008, 0x2088, 0x2108, 0x2188,
++				0x2208, 0x2288, 0x2308, 0x2388,
++			};
++			static const u32 noncpu_opts[] = { 0x2408, 0x2428 };
++			u32 v;
++			size_t j;
++
++			for (j = 0; j < ARRAY_SIZE(cpu_opts); j++) {
++				v = readl(pmu_base + cpu_opts[j]);
++				v = (v & ~(BIT(12) | 0x3fU)) | 0x1fU | BIT(28);
++				writel(v, pmu_base + cpu_opts[j]);
++			}
++			for (j = 0; j < ARRAY_SIZE(noncpu_opts); j++) {
++				v = readl(pmu_base + noncpu_opts[j]);
++				v = (v & ~(0x3fU << 8)) | (0x1fU << 8);
++				writel(v, pmu_base + noncpu_opts[j]);
++			}
++		}
++		if (READ_ONCE(deep_apply_osc_div)) {
++			u32 v = readl(pmu_base + 0x0c14);
++
++			v = (v & ~0x3ffU) | 0xffU;
++			writel(v, pmu_base + 0x0c14);
++		}
+ 		writel(READ_ONCE(deep_wkmask), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK);
+ 		writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
+ 		writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK3);
+@@ -422,6 +450,8 @@
+ module_param(deep_skip_enter, bool, 0644);
+ module_param(deep_skip_psci, bool, 0644);
+ module_param(deep_apply_l2opt, bool, 0644);
++module_param(deep_apply_cpuopt, bool, 0644);
++module_param(deep_apply_osc_div, bool, 0644);
+ module_param(deep_test_early_wkup, bool, 0644);
+ module_param(deep_reboot_after_psci, bool, 0644);
+ module_param(deep_psci_param, uint, 0644);
+@@ -474,9 +504,12 @@
+ 		deep_registered = true;
+ 	}
+ 
+-	pr_info("exynos9610-pm: initialized (%u regions mapped, enable_deep=%d, l2opt=0x%08x/0x%08x, conn=0x%08x)\n",
++	pr_info("exynos9610-pm: initialized (%u regions mapped, enable_deep=%d, l2opt=0x%08x/0x%08x, cpuopt=0x%08x/0x%08x, noncpu=0x%08x/0x%08x, oscdiv=0x%08x, conn=0x%08x)\n",
+ 		pm_nr_maps, deep_registered,
+ 		readl(pmu_base + 0x2608), readl(pmu_base + 0x2628),
++		readl(pmu_base + 0x2008), readl(pmu_base + 0x2208),
++		readl(pmu_base + 0x2408), readl(pmu_base + 0x2428),
++		readl(pmu_base + 0x0c14),
+ 		readl(pmu_base + EXYNOS9610_PMU_CONN_REQ));
+ 	return 0;
+ }
