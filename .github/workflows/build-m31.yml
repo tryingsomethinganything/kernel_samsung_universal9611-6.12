@@ -290,6 +290,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v33 analog EINT filter, clean breadcrumb page, and cpu_resume trace patch
+        run: |
+          if [ -f los24_612_v33_analog_eint_clean_bc_and_cr_trace.patch ]; then
+            git apply --check los24_612_v33_analog_eint_clean_bc_and_cr_trace.patch
+            git apply los24_612_v33_analog_eint_clean_bc_and_cr_trace.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v33_analog_eint_clean_bc_and_cr_trace.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
