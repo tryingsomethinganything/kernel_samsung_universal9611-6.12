@@ -225,6 +225,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v30 kernel/power resume stage trace and bit30-all patch
+        run: |
+          if [ -f los24_612_v30_kp_resume_stage_trace_and_bit30_all.patch ]; then
+            git apply --check los24_612_v30_kp_resume_stage_trace_and_bit30_all.patch
+            git apply los24_612_v30_kp_resume_stage_trace_and_bit30_all.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v30_kp_resume_stage_trace_and_bit30_all.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         run: |
