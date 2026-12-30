@@ -1,0 +1,214 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -132,6 +132,8 @@
+ 	dsb	sy
+ 2:
+ 	bl	__cpu_setup
++	mov	x20, xzr
++	mov	x21, xzr
+ 	movz	x9, #0xff00
+ 	movk	x9, #0xf9f1, lsl #16
+ 	ldr	w10, [x9, #4]
+@@ -143,6 +145,73 @@
+ 	movk	w10, #0x5a5a, lsl #16
+ 	str	w10, [x9, #0xc8]
+ 	dsb	sy
++	mov	x21, #1
++	/* Dump architectural MMU/resume state with MMU OFF (all 64b stores 8-byte aligned) */
++	movz	x9, #0xfd00
++	movk	x9, #0xf9f1, lsl #16
++	mrs	x10, CurrentEL
++	str	w10, [x9, #0x00]
++	str	x0, [x9, #0x08]
++	mrs	x10, tcr_el1
++	str	x10, [x9, #0x10]
++	mrs	x10, mair_el1
++	str	x10, [x9, #0x18]
++	adrp	x10, swapper_pg_dir
++	str	w10, [x9, #0x44]
++	ldr	x11, [x10]
++	str	x11, [x9, #0x28]
++	adrp	x10, idmap_pg_dir
++	str	w10, [x9, #0x48]
++	ldr	x11, [x10]
++	str	x11, [x9, #0x30]
++	adr_l	x10, exynos9610_bc_base
++	ldr	x20, [x10]
++	str	x20, [x9, #0x38]
++	mrs	x10, mpidr_el1
++	str	w10, [x9, #0x40]
++	mrs	x10, sctlr_el1
++	str	w10, [x9, #0x4c]
++	/* Load optional resume diagnostic flags (PA-relative) */
++	adr_l	x10, exynos9610_resume_flags
++	ldr	w12, [x10]
++	str	w12, [x9, #0x04]
++	/* BIT(4): skip installing debug VBAR_EL1 */
++	tbnz	w12, #4, .Ldbg_skip_vbar
++	adr_l	x10, exynos9610_dbg_vbar
++	msr	vbar_el1, x10
++	isb
++.Ldbg_skip_vbar:
++	/* BIT(5): read IMPDEF CPUECTLR/L2CTLR/L2ACTLR only when requested */
++	tbz	w12, #5, .Ldbg_skip_impdef
++	mrs	x10, S3_1_c15_c2_1
++	str	x10, [x9, #0x20]
++	mrs	x10, S3_1_c11_c0_2
++	str	w10, [x9, #0x50]
++	mrs	x10, S3_1_c15_c0_0
++	str	w10, [x9, #0x54]
++.Ldbg_skip_impdef:
++	/* BIT(2): force CPUECTLR_EL1.SMPEN (bit 6) before enabling D-cache */
++	tbz	w12, #2, .Ldbg_skip_smpen
++	mrs	x10, S3_1_c15_c2_1
++	orr	x10, x10, #(1 << 6)
++	msr	S3_1_c15_c2_1, x10
++	isb
++.Ldbg_skip_smpen:
++	/* BIT(0): clear SCTLR_EL1.C (bit 2), BIT(1): clear SCTLR_EL1.I (bit 12) */
++	tbz	w12, #0, .Ldbg_skip_noc
++	bic	x0, x0, #(1 << 2)
++.Ldbg_skip_noc:
++	tbz	w12, #1, .Ldbg_skip_noi
++	bic	x0, x0, #(1 << 12)
++.Ldbg_skip_noi:
++	/* BIT(3): extra TLB + I-cache flush + DSB/ISB */
++	tbz	w12, #3, .Ldbg_skip_tlb
++	tlbi	vmalle1
++	ic	iallu
++	dsb	sy
++	isb
++.Ldbg_skip_tlb:
++	dsb	sy
+ 3:
+ 	/* enable the MMU early - so we can access sleep_save_stash by va */
+ 	adrp	x1, swapper_pg_dir
+@@ -151,11 +220,64 @@
+ 	ldr	x8, =_cpu_resume
+ 	br	x8
+ SYM_CODE_END(cpu_resume)
++
++	.balign 2048
++SYM_CODE_START_LOCAL(exynos9610_dbg_vbar)
++	.irp	slot, 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
++	.balign 128
++	movz	x12, #\slot
++	b	exynos9610_dbg_exc
++	.endr
++SYM_CODE_END(exynos9610_dbg_vbar)
++
++SYM_CODE_START_LOCAL(exynos9610_dbg_exc)
++	mrs	x10, sctlr_el1
++	bic	x11, x10, #5
++	msr	sctlr_el1, x11
++	isb
++	movz	x9, #0xfd80
++	movk	x9, #0xf9f1, lsl #16
++	movz	w11, #0xbeef
++	movk	w11, #0xdead, lsl #16
++	str	w11, [x9, #0x00]
++	str	w12, [x9, #0x04]
++	mrs	x11, esr_el1
++	str	x11, [x9, #0x08]
++	mrs	x11, elr_el1
++	str	x11, [x9, #0x10]
++	mrs	x11, far_el1
++	str	x11, [x9, #0x18]
++	mrs	x11, spsr_el1
++	str	w11, [x9, #0x20]
++	str	w10, [x9, #0x24]
++	mov	x11, sp
++	str	w11, [x9, #0x28]
++	mrs	x11, CurrentEL
++	str	w11, [x9, #0x2c]
++	dsb	sy
++1:	wfe
++	b	1b
++SYM_CODE_END(exynos9610_dbg_exc)
+ 	.ltorg
+ 	.popsection
+ 
+ SYM_FUNC_START(_cpu_resume)
++	cbz	x21, 8f
++	cbz	x20, 8f
++	movz	w10, #0x5a5a
++	movk	w10, #0x5a5a, lsl #16
++	str	w10, [x20, #0xd60]
++	dsb	sy
++8:
+ 	ldr_l	x9, exynos9610_bc_base
++	cbz	x21, 9f
++	cbz	x20, 9f
++	movz	w10, #0x5a5a
++	movk	w10, #0x5a5a, lsl #16
++	str	w10, [x20, #0xd64]
++	str	x9, [x20, #0xd68]
++	dsb	sy
++9:
+ 	cbz	x9, 4f
+ 	ldr	w10, [x9, #0xf04]
+ 	movz	w11, #0xbeef
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -75,6 +75,8 @@
+ static bool deep_clear_wkstat;
+ static bool deep_breadcrumb;
+ void __iomem *exynos9610_bc_base;
++u32 exynos9610_resume_flags;
++static unsigned int deep_resume_flags;
+ static void __iomem *bc_base;
+ static void __iomem *gpa_base;
+ static unsigned int deep_wkmask2 = 0xffff00ffU;
+@@ -710,7 +712,13 @@
+ 					writel(0x0U, bc_base + 0xf80U + j * 4U);
+ 				for (j = 0; j < 11; j++)
+ 					writel(0x0U, bc_base + 0xfc0U + j * 4U);
++				for (j = 0; j < 64; j++)
++					writel(0x0U, bc_base + 0xd00U + j * 4U);
+ 			}
++			WRITE_ONCE(exynos9610_resume_flags, READ_ONCE(deep_resume_flags));
++			asm volatile("dc cvac, %0\n\tdc cvac, %1\n\tdsb sy"
++				     :: "r"(&exynos9610_resume_flags),
++					"r"(&exynos9610_bc_base) : "memory");
+ 			dsb(sy);
+ 		}
+ 		if (READ_ONCE(deep_test_early_wkup))
+@@ -854,6 +862,7 @@
+ module_param(deep_clear_cmif, bool, 0644);
+ module_param(deep_analog_eint, bool, 0644);
+ module_param(deep_clear_wkstat, bool, 0644);
++module_param(deep_resume_flags, uint, 0644);
+ module_param(deep_wkmask2, uint, 0644);
+ module_param(deep_wkmask3, uint, 0644);
+ module_param(deep_eint_mask, uint, 0644);
+@@ -974,6 +983,30 @@
+ 			hweight32(readl(bc_base + 0xfe4U)) >= 8,
+ 			hweight32(readl(bc_base + 0xfe8U)) >= 8,
+ 			readl(bc_base + 0xfe0U));
++		pr_info("exynos9610-pm: cr2 el=0x%x rflags=0x%x sctlr_req=0x%08x%08x tcr=0x%08x%08x mair=0x%08x%08x cpuectlr=0x%08x%08x mpidr=0x%x\n",
++			readl(bc_base + 0xd00U), readl(bc_base + 0xd04U),
++			readl(bc_base + 0xd0cU), readl(bc_base + 0xd08U),
++			readl(bc_base + 0xd14U), readl(bc_base + 0xd10U),
++			readl(bc_base + 0xd1cU), readl(bc_base + 0xd18U),
++			readl(bc_base + 0xd24U), readl(bc_base + 0xd20U),
++			readl(bc_base + 0xd40U));
++		pr_info("exynos9610-pm: cr2b swapper=0x%x idmap=0x%x bc=0x%08x%08x spgd=0x%08x%08x ipgd=0x%08x%08x l2c=0x%x l2a=0x%x sctlr_pre=0x%x\n",
++			readl(bc_base + 0xd44U), readl(bc_base + 0xd48U),
++			readl(bc_base + 0xd3cU), readl(bc_base + 0xd38U),
++			readl(bc_base + 0xd2cU), readl(bc_base + 0xd28U),
++			readl(bc_base + 0xd34U), readl(bc_base + 0xd30U),
++			readl(bc_base + 0xd50U), readl(bc_base + 0xd54U),
++			readl(bc_base + 0xd4cU));
++		pr_info("exynos9610-pm: cr3 enmmu=0x%08x ldrbc=0x%08x bcva=0x%08x%08x\n",
++			readl(bc_base + 0xd60U), readl(bc_base + 0xd64U),
++			readl(bc_base + 0xd6cU), readl(bc_base + 0xd68U));
++		pr_info("exynos9610-pm: vbar magic=0x%08x slot=%u esr=0x%08x%08x elr=0x%08x%08x far=0x%08x%08x spsr=0x%08x sctlr=0x%08x sp=0x%08x el=0x%x\n",
++			readl(bc_base + 0xd80U), readl(bc_base + 0xd84U),
++			readl(bc_base + 0xd8cU), readl(bc_base + 0xd88U),
++			readl(bc_base + 0xd94U), readl(bc_base + 0xd90U),
++			readl(bc_base + 0xd9cU), readl(bc_base + 0xd98U),
++			readl(bc_base + 0xda0U), readl(bc_base + 0xda4U),
++			readl(bc_base + 0xda8U), readl(bc_base + 0xdacU));
+ 		writel(0, bc_base + 0xf04U);
+ 		writel(0, bc_base + 0xf28U);
+ 	}
