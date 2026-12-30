@@ -1,0 +1,80 @@
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -509,10 +509,17 @@
+ 
+ void exynos9610_kp_trace(u32 val)
+ {
++	u32 idx = val & 0xffU;
++
+ 	if (READ_ONCE(deep_breadcrumb) && bc_base) {
+ 		writel(val, bc_base + 0xf24U);
++		if (idx >= 1 && idx <= 7)
++			writel(0x5a5a5a5aU, bc_base + 0xf60U + (idx - 1) * 4U);
+ 		dsb(sy);
+ 	}
++	if (idx >= 1 && idx <= 7 &&
++	    READ_ONCE(deep_reboot_stage) == (int)(idx + 3))
++		emergency_restart();
+ }
+ 
+ static noinstr int exynos9610_pm_finisher(unsigned long arg)
+@@ -575,6 +582,37 @@
+ 			writel(0x0U, bc_base + 0xf20U);
+ 			writel(0x0U, bc_base + 0xf24U);
+ 			writel(deep_enter_calls, bc_base + 0xf28U);
++			if (pmu_base) {
++				u32 c0, c1;
++
++				c0 = (readl(pmu_base + 0x2004U) & 0xfU) |
++				     ((readl(pmu_base + 0x2084U) & 0xfU) << 4) |
++				     ((readl(pmu_base + 0x2104U) & 0xfU) << 8) |
++				     ((readl(pmu_base + 0x2184U) & 0xfU) << 12);
++				c1 = (readl(pmu_base + 0x2204U) & 0xfU) |
++				     ((readl(pmu_base + 0x2284U) & 0xfU) << 4) |
++				     ((readl(pmu_base + 0x2304U) & 0xfU) << 8) |
++				     ((readl(pmu_base + 0x2384U) & 0xfU) << 12);
++				writel(c0, bc_base + 0xf30U);
++				writel(c1, bc_base + 0xf34U);
++				writel(readl(pmu_base + 0x24a4U), bc_base + 0xf38U);
++				writel(readl(pmu_base + 0x2484U), bc_base + 0xf3cU);
++				writel(readl(pmu_base + 0x0204U), bc_base + 0xf40U);
++				writel(readl(pmu_base + 0x0244U), bc_base + 0xf44U);
++				writel(readl(pmu_base + 0x03e0U), bc_base + 0xf48U);
++				writel(readl(pmu_base + 0x03e4U), bc_base + 0xf4cU);
++				writel(readl(pmu_base + 0x03e8U), bc_base + 0xf50U);
++				writel(readl(pmu_base + 0x03ecU), bc_base + 0xf54U);
++				writel(readl(pmu_base + EXYNOS9610_PMU_WAKEUP_MASK),
++				       bc_base + 0xf58U);
++				writel(readl(pmu_base + 0x0650U), bc_base + 0xf5cU);
++			}
++			{
++				unsigned int j;
++
++				for (j = 0; j < 7; j++)
++					writel(0x0U, bc_base + 0xf60U + j * 4U);
++			}
+ 			dsb(sy);
+ 		}
+ 		if (READ_ONCE(deep_test_early_wkup))
+@@ -770,6 +808,21 @@
+ 			readl(bc_base + 0xf28U), (int)readl(bc_base + 0xf10U),
+ 			readl(bc_base + 0xf14U), readl(bc_base + 0xf18U),
+ 			readl(bc_base + 0xf1cU));
++		pr_info("exynos9610-pm: pre cpu=0x%04x/0x%04x seq=0x%x/0x%x cstat=0x%x/0x%x ip=0x%08x/0x%08x/0x%08x/0x%08x wkm=0x%08x eintm=0x%08x\n",
++			readl(bc_base + 0xf30U), readl(bc_base + 0xf34U),
++			readl(bc_base + 0xf3cU), readl(bc_base + 0xf38U),
++			readl(bc_base + 0xf40U), readl(bc_base + 0xf44U),
++			readl(bc_base + 0xf48U), readl(bc_base + 0xf4cU),
++			readl(bc_base + 0xf50U), readl(bc_base + 0xf54U),
++			readl(bc_base + 0xf58U), readl(bc_base + 0xf5cU));
++		pr_info("exynos9610-pm: kpf=%d%d%d%d%d%d%d\n",
++			hweight32(readl(bc_base + 0xf60U)) >= 8,
++			hweight32(readl(bc_base + 0xf64U)) >= 8,
++			hweight32(readl(bc_base + 0xf68U)) >= 8,
++			hweight32(readl(bc_base + 0xf6cU)) >= 8,
++			hweight32(readl(bc_base + 0xf70U)) >= 8,
++			hweight32(readl(bc_base + 0xf74U)) >= 8,
++			hweight32(readl(bc_base + 0xf78U)) >= 8);
+ 		writel(0, bc_base + 0xf04U);
+ 		writel(0, bc_base + 0xf28U);
+ 	}
