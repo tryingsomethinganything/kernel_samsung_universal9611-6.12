@@ -1,0 +1,244 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -99,9 +99,9 @@
+ 
+ 	.pushsection ".idmap.text", "a"
+ SYM_CODE_START(cpu_resume)
+-	/* Optional breadcrumb at tail of ramoops (0xf9f0ff00), only if armed */
++	/* Optional breadcrumb in unused debug_snapshot_kevents (0xf9f1ff00), only if armed */
+ 	movz	x0, #0xff00
+-	movk	x0, #0xf9f0, lsl #16
++	movk	x0, #0xf9f1, lsl #16
+ 	ldr	w1, [x0, #4]
+ 	movz	w2, #0xbeef
+ 	movk	w2, #0xc201, lsl #16
+@@ -110,12 +110,40 @@
+ 	movz	w1, #0x0002
+ 	movk	w1, #0xc201, lsl #16
+ 	str	w1, [x0]
++	movz	w1, #0x5a5a
++	movk	w1, #0x5a5a, lsl #16
++	str	w1, [x0, #0xc0]
+ 	dsb	sy
+ 1:
+ 	mov	x0, xzr
+ 	bl	init_kernel_el
+ 	mov	x19, x0			// preserve boot mode
++	movz	x9, #0xff00
++	movk	x9, #0xf9f1, lsl #16
++	ldr	w10, [x9, #4]
++	movz	w11, #0xbeef
++	movk	w11, #0xc201, lsl #16
++	cmp	w10, w11
++	b.ne	2f
++	movz	w10, #0x5a5a
++	movk	w10, #0x5a5a, lsl #16
++	str	w10, [x9, #0xc4]
++	str	w19, [x9, #0xe0]
++	dsb	sy
++2:
+ 	bl	__cpu_setup
++	movz	x9, #0xff00
++	movk	x9, #0xf9f1, lsl #16
++	ldr	w10, [x9, #4]
++	movz	w11, #0xbeef
++	movk	w11, #0xc201, lsl #16
++	cmp	w10, w11
++	b.ne	3f
++	movz	w10, #0x5a5a
++	movk	w10, #0x5a5a, lsl #16
++	str	w10, [x9, #0xc8]
++	dsb	sy
++3:
+ 	/* enable the MMU early - so we can access sleep_save_stash by va */
+ 	adrp	x1, swapper_pg_dir
+ 	adrp	x2, idmap_pg_dir
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -48,6 +48,7 @@
+ static void __iomem *pmu_base;
+ static bool early_wakeup;
+ static bool deep_syscore_entered;
++static bool deep_kp_armed;
+ static bool deep_registered;
+ static bool enable_deep;
+ static bool deep_skip_save;
+@@ -70,8 +71,14 @@
+ static bool deep_cl0_seq_off;
+ static bool deep_clear_cseq;
+ static bool deep_clear_cmif;
++static bool deep_analog_eint;
++static bool deep_clear_wkstat;
+ static bool deep_breadcrumb;
+ static void __iomem *bc_base;
++static void __iomem *gpa_base;
++static unsigned int deep_wkmask2 = 0xffff00ffU;
++static unsigned int deep_wkmask3 = 0xffff00ffU;
++static unsigned int deep_eint_mask = U32_MAX;
+ static bool deep_skip_wkmask;
+ static bool deep_use_psci_enter;
+ static bool deep_test_early_wkup;
+@@ -386,6 +393,7 @@
+ 		return 0;
+ 
+ 	deep_syscore_entered = true;
++	deep_kp_armed = true;
+ 	early_wakeup = false;
+ 	WRITE_ONCE(deep_last_step, -1);
+ 	if (pmu_base) {
+@@ -432,8 +440,8 @@
+ 			exynos9610_pm_aux_apply(hwacg_aux, ARRAY_SIZE(hwacg_aux));
+ 		if (!READ_ONCE(deep_skip_wkmask)) {
+ 			writel(READ_ONCE(deep_wkmask), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK);
+-			writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
+-			writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK3);
++			writel(READ_ONCE(deep_wkmask2), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
++			writel(READ_ONCE(deep_wkmask3), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK3);
+ 			writel(0x00000000U, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK4);
+ 		}
+ 	}
+@@ -532,6 +540,10 @@
+ {
+ 	u32 idx = val & 0xffU;
+ 
++	if (!READ_ONCE(deep_kp_armed))
++		return;
++	if (idx == 7)
++		WRITE_ONCE(deep_kp_armed, false);
+ 	if (READ_ONCE(deep_breadcrumb) && bc_base) {
+ 		writel(val, bc_base + 0xf24U);
+ 		if (idx >= 1 && idx <= 7)
+@@ -575,11 +587,15 @@
+ 		ret = -EINTR;
+ 	} else {
+ 		u32 saved_cfg = 0, saved_cl0_pwr = 0, saved_cl0_seq = 0;
+-		u32 saved_cseq = 0, saved_cmif = 0;
++		u32 saved_cseq = 0, saved_cmif = 0, saved_eintm = 0;
++		u32 saved_flt[6] = { 0 };
+ 		bool clr_cfg = READ_ONCE(deep_clear_cpu0_cfg) && pmu_base;
+ 		bool cl0_seq = READ_ONCE(deep_cl0_seq_off) && pmu_base;
+ 		bool clr_cseq = READ_ONCE(deep_clear_cseq) && pmu_base;
+ 		bool clr_cmif = READ_ONCE(deep_clear_cmif) && pmu_base;
++		bool analog_eint = READ_ONCE(deep_analog_eint) && gpa_base;
++		bool clr_wk = READ_ONCE(deep_clear_wkstat) && pmu_base;
++		bool ovr_eintm = (READ_ONCE(deep_eint_mask) != U32_MAX) && pmu_base;
+ 
+ 		if (clr_cfg) {
+ 			saved_cfg = readl(pmu_base + 0x2000);
+@@ -604,6 +620,22 @@
+ 			saved_cmif = readl(pmu_base + 0x0240U);
+ 			writel(saved_cmif & ~BIT(16), pmu_base + 0x0240U);
+ 		}
++		if (analog_eint) {
++			unsigned int j;
++
++			for (j = 0; j < 6; j++) {
++				saved_flt[j] = readl(gpa_base + 0x800U + j * 4U);
++				writel(0x80808080U, gpa_base + 0x800U + j * 4U);
++			}
++		}
++		if (ovr_eintm) {
++			saved_eintm = readl(pmu_base + 0x0650U);
++			writel(READ_ONCE(deep_eint_mask), pmu_base + 0x0650U);
++		}
++		if (clr_wk) {
++			writel(0x0U, pmu_base + EXYNOS9610_PMU_WAKEUP_STAT);
++			writel(0x0U, pmu_base + EXYNOS9610_PMU_WAKEUP_STAT2);
++		}
+ 		if (READ_ONCE(deep_breadcrumb) && bc_base) {
+ 			writel(0xc201beefU, bc_base + 0xf04U);
+ 			writel(0xc2010001U, bc_base + 0xf00U);
+@@ -638,6 +670,18 @@
+ 				writel(readl(pmu_base + EXYNOS9610_PMU_WAKEUP_MASK),
+ 				       bc_base + 0xf58U);
+ 				writel(readl(pmu_base + 0x0650U), bc_base + 0xf5cU);
++				writel(readl(pmu_base + 0x0200U), bc_base + 0xfa0U);
++				writel(readl(pmu_base + 0x0240U), bc_base + 0xfa4U);
++				writel(readl(pmu_base + 0x2608U), bc_base + 0xfa8U);
++				writel(readl(pmu_base + 0x2628U), bc_base + 0xfacU);
++				writel(readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT),
++				       bc_base + 0xfb0U);
++				writel(readl(pmu_base + EXYNOS9610_PMU_WAKEUP_STAT2),
++				       bc_base + 0xfb4U);
++				writel(gpa_base ? readl(gpa_base + 0x80cU) : 0,
++				       bc_base + 0xfb8U);
++				writel(gpa_base ? readl(gpa_base + 0xa04U) : 0,
++				       bc_base + 0xfbcU);
+ 			}
+ 			{
+ 				unsigned int j;
+@@ -646,6 +690,9 @@
+ 					writel(0x0U, bc_base + 0xf60U + j * 4U);
+ 				for (j = 0; j < 12; j++)
+ 					writel(0x0U, bc_base + 0xf80U + j * 4U);
++				for (j = 0; j < 4; j++)
++					writel(0x0U, bc_base + 0xfc0U + j * 4U);
++				writel(0x0U, bc_base + 0xfe0U);
+ 			}
+ 			dsb(sy);
+ 		}
+@@ -667,6 +714,14 @@
+ 			       bc_base + 0xf1cU);
+ 			dsb(sy);
+ 		}
++		if (ovr_eintm)
++			writel(saved_eintm, pmu_base + 0x0650U);
++		if (analog_eint) {
++			unsigned int j;
++
++			for (j = 0; j < 6; j++)
++				writel(saved_flt[j], gpa_base + 0x800U + j * 4U);
++		}
+ 		if (clr_cmif)
+ 			writel(saved_cmif, pmu_base + 0x0240U);
+ 		if (clr_cseq)
+@@ -780,6 +835,11 @@
+ module_param(deep_cl0_seq_off, bool, 0644);
+ module_param(deep_clear_cseq, bool, 0644);
+ module_param(deep_clear_cmif, bool, 0644);
++module_param(deep_analog_eint, bool, 0644);
++module_param(deep_clear_wkstat, bool, 0644);
++module_param(deep_wkmask2, uint, 0644);
++module_param(deep_wkmask3, uint, 0644);
++module_param(deep_eint_mask, uint, 0644);
+ module_param(deep_breadcrumb, bool, 0644);
+ module_param_named(last_off_cpu, exynos9610_last_off_cpu, uint, 0444);
+ module_param_named(last_off_state, exynos9610_last_off_state, uint, 0444);
+@@ -840,7 +900,8 @@
+ 
+ 	exynos9610_pm_aux_map(clkdiv_aux, ARRAY_SIZE(clkdiv_aux));
+ 	exynos9610_pm_aux_map(hwacg_aux, ARRAY_SIZE(hwacg_aux));
+-	bc_base = ioremap(0xf9f0f000U, 0x1000U);
++	gpa_base = ioremap(0x11850000U, 0x1000U);
++	bc_base = ioremap(0xf9f1f000U, 0x1000U);
+ 	if (bc_base) {
+ 		pr_info("exynos9610-pm: prev_bc=0x%08x arm=0x%08x stg=0x%08x kp=0x%08x calls=%u ret=%d wk=0x%08x wk2=0x%08x conn=0x%08x\n",
+ 			readl(bc_base + 0xf00U), readl(bc_base + 0xf04U),
+@@ -878,10 +939,27 @@
+ 			}
+ 			pr_info("exynos9610-pm: last_dev=%s\n", dname);
+ 		}
++		pr_info("exynos9610-pm: pre2 cseq=0x%x cmif=0x%x l2=0x%x/0x%x wk=0x%x/0x%x flt1=0x%08x pend1=0x%08x cr=%d%d%d mode=0x%x\n",
++			readl(bc_base + 0xfa0U), readl(bc_base + 0xfa4U),
++			readl(bc_base + 0xfa8U), readl(bc_base + 0xfacU),
++			readl(bc_base + 0xfb0U), readl(bc_base + 0xfb4U),
++			readl(bc_base + 0xfb8U), readl(bc_base + 0xfbcU),
++			hweight32(readl(bc_base + 0xfc0U)) >= 8,
++			hweight32(readl(bc_base + 0xfc4U)) >= 8,
++			hweight32(readl(bc_base + 0xfc8U)) >= 8,
++			readl(bc_base + 0xfe0U));
+ 		writel(0, bc_base + 0xf04U);
+ 		writel(0, bc_base + 0xf28U);
+ 	}
+ 
++	if (gpa_base)
++		pr_info("exynos9610-pm: gpa flt=0x%08x/0x%08x/0x%08x/0x%08x/0x%08x/0x%08x emask=0x%x/0x%x/0x%x epend=0x%x/0x%x/0x%x\n",
++			readl(gpa_base + 0x800U), readl(gpa_base + 0x804U),
++			readl(gpa_base + 0x808U), readl(gpa_base + 0x80cU),
++			readl(gpa_base + 0x810U), readl(gpa_base + 0x814U),
++			readl(gpa_base + 0x900U), readl(gpa_base + 0x904U),
++			readl(gpa_base + 0x908U), readl(gpa_base + 0xa00U),
++			readl(gpa_base + 0xa04U), readl(gpa_base + 0xa08U));
+ 	pr_info("exynos9610-pm: copt=0x%x/0x%x wmif=0x%x wapm=0x%x\n",
+ 		readl(pmu_base + 0x0208U), readl(pmu_base + 0x0248U),
+ 		readl(pmu_base + 0x0628U), readl(pmu_base + 0x0638U));
