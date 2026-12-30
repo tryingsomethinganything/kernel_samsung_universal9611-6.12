@@ -192,7 +192,7 @@ jobs:
             exit 1
           fi
 
-      - name: Apply v27 PSCI cpu_off affl=1 and cpu_resume breadcrumb patch
+      - name: Apply v27 PSCI cpu_off affinity level and resume breadcrumb patch
         run: |
           if [ -f los24_612_v27_psci_cpu_off_affl_and_resume_probe.patch ]; then
             git apply --check los24_612_v27_psci_cpu_off_affl_and_resume_probe.patch
@@ -200,6 +200,17 @@ jobs:
             git diff --stat
           else
             echo "ERROR: los24_612_v27_psci_cpu_off_affl_and_resume_probe.patch not found in repo root"
+            exit 1
+          fi
+
+      - name: Apply v28 cpuhp CL1 before cpu_off and CL0 sequencer patch
+        run: |
+          if [ -f los24_612_v28_cpuhp_cl1_before_cpu_off_and_cl0_seq.patch ]; then
+            git apply --check los24_612_v28_cpuhp_cl1_before_cpu_off_and_cl0_seq.patch
+            git apply los24_612_v28_cpuhp_cl1_before_cpu_off_and_cl0_seq.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v28_cpuhp_cl1_before_cpu_off_and_cl0_seq.patch not found in repo root"
             exit 1
           fi
 
