@@ -1,0 +1,146 @@
+--- a/kernel-6.12/drivers/power/supply/sm5713_fuelgauge.c	2026-12-30 08:58:41.085288488 +0530
++++ b/kernel-6.12/drivers/power/supply/sm5713_fuelgauge.c	2026-12-30 09:03:13.861944797 +0530
+@@ -8,6 +8,7 @@
+ #include <linux/power_supply.h>
+ #include <linux/regmap.h>
+ #include <linux/sysfs.h>
++#include <linux/workqueue.h>
+ 
+ extern int sm5713_chg_set_charging_enabled(bool enable);
+ extern bool sm5713_chg_get_charging_enabled(void);
+@@ -42,8 +43,13 @@
+ 	bool suspended;
+ 	int last_temp;
+ 	int last_soc;
++	int last_reported_cap;
++	int last_reported_status;
++	struct delayed_work poll_work;
+ };
+ 
++#define SM5713_FG_POLL_PERIOD	msecs_to_jiffies(20000)
++
+ static int sm5713_fg_scale(u32 raw)
+ {
+ 	return DIV_ROUND_CLOSEST((raw & SM5713_FG_VAL_MASK) * 1000, 2048);
+@@ -395,6 +401,42 @@
+ 	.attrs = sm5713_fg_attrs,
+ };
+ 
++static void sm5713_fg_poll_work(struct work_struct *work)
++{
++	struct sm5713_fg *fg = container_of(to_delayed_work(work),
++					    struct sm5713_fg, poll_work);
++	int soc, cap, status = POWER_SUPPLY_STATUS_DISCHARGING;
++	bool changed = false;
++
++	if (READ_ONCE(fg->suspended))
++		return;
++
++	if (!sm5713_fg_read_soc(fg, &soc)) {
++		cap = clamp(soc / 10, 0, 100);
++		if (cap != fg->last_reported_cap) {
++			fg->last_reported_cap = cap;
++			changed = true;
++		}
++	}
++
++	if (!sm5713_fg_get_charger_prop(POWER_SUPPLY_PROP_STATUS, &status)) {
++		if ((status == POWER_SUPPLY_STATUS_CHARGING ||
++		     status == POWER_SUPPLY_STATUS_NOT_CHARGING) &&
++		    fg->last_soc >= 1000)
++			status = POWER_SUPPLY_STATUS_FULL;
++		if (status != fg->last_reported_status) {
++			fg->last_reported_status = status;
++			changed = true;
++		}
++	}
++
++	if (changed && fg->battery)
++		power_supply_changed(fg->battery);
++
++	if (!READ_ONCE(fg->suspended))
++		schedule_delayed_work(&fg->poll_work, SM5713_FG_POLL_PERIOD);
++}
++
+ static const struct regmap_config sm5713_fg_regmap_config = {
+ 	.reg_bits		= 8,
+ 	.val_bits		= 16,
+@@ -440,6 +482,9 @@
+ 	fg->voltage_min_design_uv = 3400000;
+ 	fg->last_temp = 250;
+ 	fg->last_soc = 500;
++	fg->last_reported_cap = -1;
++	fg->last_reported_status = -1;
++	INIT_DELAYED_WORK(&fg->poll_work, sm5713_fg_poll_work);
+ 	i2c_set_clientdata(client, fg);
+ 
+ 	psy_cfg.drv_data = fg;
+@@ -463,6 +508,8 @@
+ 		power_supply_put_battery_info(fg->battery, bat_info);
+ 	}
+ 
++	schedule_delayed_work(&fg->poll_work, SM5713_FG_POLL_PERIOD);
++
+ 	dev_info(dev, "SM5713 fuel gauge (device ID 0x%x)\n", id);
+ 
+ 	return 0;
+@@ -484,8 +531,10 @@
+ {
+ 	struct sm5713_fg *fg = dev_get_drvdata(dev);
+ 
+-	if (fg)
++	if (fg) {
+ 		WRITE_ONCE(fg->suspended, true);
++		cancel_delayed_work_sync(&fg->poll_work);
++	}
+ 	return 0;
+ }
+ 
+@@ -493,8 +542,18 @@
+ {
+ 	struct sm5713_fg *fg = dev_get_drvdata(dev);
+ 
+-	if (fg)
++	if (fg) {
+ 		WRITE_ONCE(fg->suspended, false);
++		mod_delayed_work(system_wq, &fg->poll_work, msecs_to_jiffies(2000));
++	}
++}
++
++static void sm5713_fg_remove(struct i2c_client *client)
++{
++	struct sm5713_fg *fg = i2c_get_clientdata(client);
++
++	if (fg)
++		cancel_delayed_work_sync(&fg->poll_work);
+ }
+ 
+ static const struct dev_pm_ops sm5713_fg_pm_ops = {
+@@ -509,6 +568,7 @@
+ 		.of_match_table	= sm5713_fg_of_match,
+ 	},
+ 	.probe		= sm5713_fg_probe,
++	.remove		= sm5713_fg_remove,
+ 	.id_table	= sm5713_fg_i2c_id,
+ };
+ module_i2c_driver(sm5713_fg_driver);
+--- a/kernel-6.12/drivers/ufs/host/ufs-exynos.c	2026-12-30 09:03:13.857944760 +0530
++++ b/kernel-6.12/drivers/ufs/host/ufs-exynos.c	2026-12-30 09:03:13.861944797 +0530
+@@ -34,7 +34,7 @@
+ 
+ static struct exynos_ufs *g_exynos9610_ufs;
+ static unsigned int exynos9610_ufs_int_khz = 533000;
+-static unsigned int exynos9610_ufs_qos_idle_ms;
++static unsigned int exynos9610_ufs_qos_idle_ms = 200;
+ static bool exynos9610_ufs_clkgate;
+ static bool exynos9610_ufs_h8_clkgate;
+ static bool exynos9610_ufs_qos_active = true;
+@@ -113,7 +113,7 @@
+ };
+ module_param_cb(qos_idle_ms, &exynos9610_qos_idle_ops,
+ 		&exynos9610_ufs_qos_idle_ms, 0644);
+-MODULE_PARM_DESC(qos_idle_ms, "Drop UFS INT PM QoS after N ms idle (0=off)");
++MODULE_PARM_DESC(qos_idle_ms, "Drop UFS INT PM QoS after N ms idle (default 200, 0=off)");
+ 
+ module_param_named(clkgate, exynos9610_ufs_clkgate, bool, 0444);
+ MODULE_PARM_DESC(clkgate, "Enable UFS clock gating on Exynos 9610 (default 0)");
