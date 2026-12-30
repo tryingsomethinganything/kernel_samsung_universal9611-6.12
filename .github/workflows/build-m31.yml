@@ -24,19 +24,51 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            bc bison build-essential cpio device-tree-compiler dwarves \
+            bc bison build-essential ccache cpio device-tree-compiler dwarves \
             erofs-utils flex kmod libelf-dev libncurses-dev libssl-dev \
             lz4 python3 rsync xz-utils zstd
 
+      - name: Cache AOSP clang-r536225
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/clang-r536225
+          key: clang-r536225-v1
+
       - name: Download AOSP clang-r536225
+        if: steps.clang-cache.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "$RUNNER_TEMP/clang-r536225"
+          mkdir -p /home/runner/clang-r536225
           curl -fL --retry 5 --retry-delay 5 --retry-all-errors \
             -o "$RUNNER_TEMP/clang-r536225.tar.gz" \
             "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r536225.tar.gz"
-          tar -xzf "$RUNNER_TEMP/clang-r536225.tar.gz" -C "$RUNNER_TEMP/clang-r536225"
+          tar -xzf "$RUNNER_TEMP/clang-r536225.tar.gz" -C /home/runner/clang-r536225
           rm -f "$RUNNER_TEMP/clang-r536225.tar.gz"
-          "$RUNNER_TEMP/clang-r536225/bin/clang" --version
+
+      - name: Cache ccache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.ccache
+          key: ccache-m31-${{ hashFiles('kernel-6.12/arch/arm64/configs/exynos9611_m31_defconfig') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-m31-${{ hashFiles('kernel-6.12/arch/arm64/configs/exynos9611_m31_defconfig') }}-
+            ccache-m31-
+
+      - name: Set up clang ccache wrapper
+        run: |
+          mkdir -p "$RUNNER_TEMP/clang-wrap/bin"
+          for f in /home/runner/clang-r536225/bin/*; do
+            name="$(basename "$f")"
+            if [ "$name" != "clang" ]; then
+              ln -sf "$f" "$RUNNER_TEMP/clang-wrap/bin/$name"
+            fi
+          done
+          cat > "$RUNNER_TEMP/clang-wrap/bin/clang" <<'EOF'
+          #!/bin/sh
+          exec ccache /home/runner/clang-r536225/bin/clang "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/clang-wrap/bin/clang"
+          "$RUNNER_TEMP/clang-wrap/bin/clang" --version
 
       - name: Apply DT2W v12 patch
         run: |
@@ -247,10 +279,28 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v32 DPM resume device trace and CSEQ knobs patch
+        run: |
+          if [ -f los24_612_v32_dpm_resume_dev_trace_and_cseq_knobs.patch ]; then
+            git apply --check los24_612_v32_dpm_resume_dev_trace_and_cseq_knobs.patch
+            git apply los24_612_v32_dpm_resume_dev_trace_and_cseq_knobs.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v32_dpm_resume_dev_trace_and_cseq_knobs.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
+        env:
+          CCACHE_DIR: /home/runner/.ccache
+          CCACHE_MAXSIZE: 2G
+          CCACHE_COMPILERCHECK: content
+          CCACHE_NOHASHDIR: "1"
+          CCACHE_SLOPPINESS: time_macros
         run: |
-          python3 build_kernel.py --target m31 --toolchain "$RUNNER_TEMP/clang-r536225" --out "$RUNNER_TEMP/out-m31"
+          python3 build_kernel.py --target m31 --toolchain "$RUNNER_TEMP/clang-wrap" --out "$RUNNER_TEMP/out-m31"
+          ccache -s
 
       - name: Upload AnyKernel3 zip artifact
         uses: actions/upload-artifact@v4
