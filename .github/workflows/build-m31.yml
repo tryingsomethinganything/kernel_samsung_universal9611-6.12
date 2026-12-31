@@ -334,6 +334,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v37 __enable_mmu step trace, midr_el1, and L2ACTLR fix patch
+        run: |
+          if [ -f los24_612_v37_enmmu_step_midr_and_l2a_fix.patch ]; then
+            git apply --check los24_612_v37_enmmu_step_midr_and_l2a_fix.patch
+            git apply los24_612_v37_enmmu_step_midr_and_l2a_fix.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v37_enmmu_step_midr_and_l2a_fix.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
