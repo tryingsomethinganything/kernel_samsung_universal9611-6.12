@@ -1,0 +1,87 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -138,13 +138,43 @@
+ 	adrp	x2, idmap_pg_dir
+ 	bl	__enable_mmu
+ 	cbz	x21, 3f
+-	tbz	w22, #9, 3f
++	ldr	x8, =_cpu_resume
++	/* BIT(9): post-__enable_mmu M=0 revert probe -> 0x66666666 @ 0x420 */
++	tbz	w22, #9, 4f
++	movz	w25, #0x6666
++	movk	w25, #0x6666, lsl #16
++	mov	x26, xzr
++	b	.Lm1_exit
++4:
++	/* BIT(12): TTBR1 data read probe (ldr x26, [x8]) -> 0x77777777 @ 0x420, val @ 0x428 */
++	tbz	w22, #12, 5f
++	ldr	w26, [x8]
++	movz	w25, #0x7777
++	movk	w25, #0x7777, lsl #16
++	b	.Lm1_exit
++5:
++	/* BIT(13): TTBR1 bc_base write probe (str w10, [x20, #0xd60]) -> 0x99999999 @ 0x420 */
++	tbz	w22, #13, 6f
++	movz	w25, #0x8888
++	movk	w25, #0x8888, lsl #16
++	cbz	x20, 6f
++	str	w25, [x20, #0xd60]
++	dsb	sy
++	movz	w25, #0x9999
++	movk	w25, #0x9999, lsl #16
++	mov	x26, x20
++	b	.Lm1_exit
++6:
++	b	3f
++.Lm1_exit:
+ 	mrs	x10, sctlr_el1
+ 	bic	x10, x10, #1
+ 	msr	sctlr_el1, x10
+ 	isb
+ 	b	exynos9610_m1_ok
+ 3:
++	/* Save PA of .Lm1_exit in x23 for BIT(14) TTBR1 fetch probe at _cpu_resume */
++	adr	x23, .Lm1_exit
+ 	ldr	x8, =_cpu_resume
+ 	br	x8
+ SYM_CODE_END(cpu_resume)
+@@ -248,6 +278,13 @@
+ 	/* Walk swapper_pg_dir (3-level, 39-bit VA) for _cpu_resume VA */
+ 	ldr	x14, =_cpu_resume
+ 	str	x14, [x13, #0x78]
++	/* Record x20-independent PA word of _cpu_resume in 0x428 (when BIT(15) set) */
++	tbz	w12, #15, .Lskip_pa_chk
++	adrp	x15, _cpu_resume
++	add	x15, x15, :lo12:_cpu_resume
++	ldr	w16, [x15]
++	str	w16, [x13, #0x28]
++.Lskip_pa_chk:
+ 	adrp	x15, swapper_pg_dir
+ 	ubfx	x16, x14, #30, #9
+ 	ldr	x16, [x15, x16, lsl #3]
+@@ -371,9 +408,8 @@
+ SYM_CODE_START_LOCAL(exynos9610_m1_ok)
+ 	movz	x9, #0xf400
+ 	movk	x9, #0xf9f1, lsl #16
+-	movz	w10, #0x6666
+-	movk	w10, #0x6666, lsl #16
+-	str	w10, [x9, #0x20]
++	str	w25, [x9, #0x20]
++	str	x26, [x9, #0x28]
+ 	dsb	sy
+ 1:	wfe
+ 	b	1b
+@@ -417,6 +453,13 @@
+ 
+ SYM_FUNC_START(_cpu_resume)
+ 	cbz	x21, 8f
++	/* BIT(14): TTBR1 instruction fetch succeeded! Jump back to idmap PA & record 0xaaaaaaaa */
++	tbz	w22, #14, 7f
++	movz	w25, #0xaaaa
++	movk	w25, #0xaaaa, lsl #16
++	mov	x26, x20
++	br	x23
++7:
+ 	cbz	x20, 8f
+ 	movz	w10, #0x5a5a
+ 	movk	w10, #0x5a5a, lsl #16
