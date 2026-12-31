@@ -323,36 +323,14 @@ jobs:
             exit 1
           fi
 
-      - name: Apply v36 PA rflags, unconditional CPUECTLR/L2, and minimal SCTLR patch
+      - name: Apply v39 clean PA rflags and enmmu_dbg patch
         run: |
-          if [ -f los24_612_v36_pa_rflags_and_enmmu_split.patch ]; then
-            git apply --check los24_612_v36_pa_rflags_and_enmmu_split.patch
-            git apply los24_612_v36_pa_rflags_and_enmmu_split.patch
+          if [ -f los24_612_v39_clean_pa_enmmu_diag.patch ]; then
+            git apply --check los24_612_v39_clean_pa_enmmu_diag.patch
+            git apply los24_612_v39_clean_pa_enmmu_diag.patch
             git diff --stat
           else
-            echo "ERROR: los24_612_v36_pa_rflags_and_enmmu_split.patch not found in repo root"
-            exit 1
-          fi
-
-      - name: Apply v37 __enable_mmu step trace, midr_el1, and L2ACTLR fix patch
-        run: |
-          if [ -f los24_612_v37_enmmu_step_midr_and_l2a_fix.patch ]; then
-            git apply --check los24_612_v37_enmmu_step_midr_and_l2a_fix.patch
-            git apply los24_612_v37_enmmu_step_midr_and_l2a_fix.patch
-            git diff --stat
-          else
-            echo "ERROR: los24_612_v37_enmmu_step_midr_and_l2a_fix.patch not found in repo root"
-            exit 1
-          fi
-
-      - name: Apply v38 fix unaligned L2ACTLR store in cr2_dump patch
-        run: |
-          if [ -f los24_612_v38_fix_l2a_strw.patch ]; then
-            git apply --check los24_612_v38_fix_l2a_strw.patch
-            git apply los24_612_v38_fix_l2a_strw.patch
-            git diff --stat
-          else
-            echo "ERROR: los24_612_v38_fix_l2a_strw.patch not found in repo root"
+            echo "ERROR: los24_612_v39_clean_pa_enmmu_diag.patch not found in repo root"
             exit 1
           fi
 
