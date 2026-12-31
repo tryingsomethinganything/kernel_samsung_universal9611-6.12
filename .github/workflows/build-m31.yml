@@ -356,6 +356,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v43 BIT17 idmap tracer and force-CPU0 patch
+        run: |
+          if [ -f los24_612_v43_b17_idmap_trace_and_force_cpu0.patch ]; then
+            git apply --check los24_612_v43_b17_idmap_trace_and_force_cpu0.patch
+            git apply los24_612_v43_b17_idmap_trace_and_force_cpu0.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v43_b17_idmap_trace_and_force_cpu0.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
