@@ -323,6 +323,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v36 PA rflags, unconditional CPUECTLR/L2, and minimal SCTLR patch
+        run: |
+          if [ -f los24_612_v36_pa_rflags_and_enmmu_split.patch ]; then
+            git apply --check los24_612_v36_pa_rflags_and_enmmu_split.patch
+            git apply los24_612_v36_pa_rflags_and_enmmu_split.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v36_pa_rflags_and_enmmu_split.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
