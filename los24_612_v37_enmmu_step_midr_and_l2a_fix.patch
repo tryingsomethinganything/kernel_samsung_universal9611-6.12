@@ -1,0 +1,107 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -136,7 +136,7 @@
+ 	/* enable the MMU early - so we can access sleep_save_stash by va */
+ 	adrp	x1, swapper_pg_dir
+ 	adrp	x2, idmap_pg_dir
+-	bl	__enable_mmu
++	bl	exynos9610_enmmu_dbg
+ 	ldr	x8, =_cpu_resume
+ 	br	x8
+ SYM_CODE_END(cpu_resume)
+@@ -216,6 +216,20 @@
+ 	mrs	x10, S3_1_c15_c2_1
+ 	str	w10, [x9, #0x7c]
+ .Ldbg_skip_smpen:
++	/* Duplicate midr/bc/rflags at 0xdc8/0xdd0/0xdd8 to check stuck-zero words */
++	mrs	x10, midr_el1
++	str	w10, [x9, #0xc8]
++	str	x20, [x9, #0xd0]
++	str	w12, [x9, #0xd8]
++	/* BIT(7): restore L2ACTLR_EL1 bit 31 (default reset 0x80000000) and read back to 0xdcc */
++	tbz	w12, #7, .Ldbg_skip_l2a
++	mrs	x10, S3_1_c15_c0_0
++	orr	x10, x10, #(1 << 31)
++	msr	S3_1_c15_c0_0, x10
++	isb
++	mrs	x10, S3_1_c15_c0_0
++	str	w10, [x9, #0xcc]
++.Ldbg_skip_l2a:
+ 	/* BIT(6): force minimal ARMv8 SCTLR_EL1 = 0x30d00801 (M=1 only, C=0, I=0, no 6.12 extras) */
+ 	tbz	w12, #6, .Ldbg_skip_minsctlr
+ 	movz	x0, #0x0801
+@@ -243,6 +257,50 @@
+ 	dsb	sy
+ 3:	ret
+ SYM_CODE_END(exynos9610_cr2_dump)
++
++/* Splits __enable_mmu with MMU-OFF PA markers at 0xf9f1fe40..0xf9f1fe54 */
++SYM_CODE_START_LOCAL(exynos9610_enmmu_dbg)
++	cbnz	x21, 1f
++	b	__enable_mmu
++1:	movz	x9, #0xfe00
++	movk	x9, #0xf9f1, lsl #16
++	movz	w10, #0x1111
++	movk	w10, #0x1111, lsl #16
++	str	w10, [x9, #0x40]
++	dsb	sy
++	mrs	x10, id_aa64mmfr0_el1
++	str	w10, [x9, #0x44]
++	dsb	sy
++	msr	ttbr0_el1, x2
++	isb
++	movz	w10, #0x3333
++	movk	w10, #0x3333, lsl #16
++	str	w10, [x9, #0x48]
++	dsb	sy
++	msr	ttbr1_el1, x1
++	isb
++	movz	w10, #0x4444
++	movk	w10, #0x4444, lsl #16
++	str	w10, [x9, #0x4c]
++	dsb	sy
++	str	w0, [x9, #0x50]
++	movz	w10, #0x5555
++	movk	w10, #0x5555, lsl #16
++	str	w10, [x9, #0x54]
++	dsb	sy
++	/* BIT(8): direct sctlr_el1 write + ic iallu instead of tail-calling __enable_mmu */
++	movz	x9, #0xfd00
++	movk	x9, #0xf9f1, lsl #16
++	ldr	w10, [x9, #0xf0]
++	tbnz	w10, #8, 2f
++	b	__enable_mmu
++2:	msr	sctlr_el1, x0
++	isb
++	ic	iallu
++	dsb	nsh
++	isb
++	ret
++SYM_CODE_END(exynos9610_enmmu_dbg)
+ 	.ltorg
+ 
+ 	.balign 2048
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -715,5 +715,7 @@
+ 				for (j = 0; j < 64; j++)
+ 					writel(0x0U, bc_base + 0xd00U + j * 4U);
++				for (j = 0; j < 8; j++)
++					writel(0x0U, bc_base + 0xe40U + j * 4U);
+ 			}
+ 			writel(READ_ONCE(deep_resume_flags), bc_base + 0xdf0U);
+ 			writel((u32)(uintptr_t)bc_base, bc_base + 0xdf8U);
+@@ -1009,6 +1011,13 @@
+ 			readl(bc_base + 0xd70U), readl(bc_base + 0xd74U),
+ 			readl(bc_base + 0xd7cU), readl(bc_base + 0xdc0U),
+ 			readl(bc_base + 0xdc4U), readl(bc_base + 0xdf0U));
++		pr_info("exynos9610-pm: cr2d midr=0x%08x l2a_post=0x%08x bc2=0x%08x%08x rf2=0x%x en=0x%x/0x%x/0x%x/0x%x/0x%x/0x%x\n",
++			readl(bc_base + 0xdc8U), readl(bc_base + 0xdccU),
++			readl(bc_base + 0xdd4U), readl(bc_base + 0xdd0U),
++			readl(bc_base + 0xdd8U),
++			readl(bc_base + 0xe40U), readl(bc_base + 0xe44U),
++			readl(bc_base + 0xe48U), readl(bc_base + 0xe4cU),
++			readl(bc_base + 0xe50U), readl(bc_base + 0xe54U));
+ 		pr_info("exynos9610-pm: vbar magic=0x%08x slot=%u esr=0x%08x%08x elr=0x%08x%08x far=0x%08x%08x spsr=0x%08x sctlr=0x%08x sp=0x%08x el=0x%x\n",
+ 			readl(bc_base + 0xd80U), readl(bc_base + 0xd84U),
+ 			readl(bc_base + 0xd8cU), readl(bc_base + 0xd88U),
