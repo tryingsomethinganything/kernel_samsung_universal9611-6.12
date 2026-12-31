@@ -1,0 +1,118 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -164,6 +164,9 @@
+ 	movk	x9, #0xf9f1, lsl #16
+ 	mrs	x10, CurrentEL
+ 	str	w10, [x9, #0x00]
++	/* Read rflags + bc_base from PA 0xf9f1fdf0/0xf9f1fdf8 (NO .bss dependency!) */
++	ldr	w12, [x9, #0xf0]
++	str	w12, [x9, #0x04]
+ 	str	x0, [x9, #0x08]
+ 	mrs	x10, tcr_el1
+ 	str	x10, [x9, #0x10]
+@@ -177,39 +180,47 @@
+ 	str	w10, [x9, #0x48]
+ 	ldr	x11, [x10]
+ 	str	x11, [x9, #0x30]
+-	adr_l	x10, exynos9610_bc_base
+-	ldr	x20, [x10]
++	ldr	x20, [x9, #0xf8]
+ 	str	x20, [x9, #0x38]
+ 	mrs	x10, mpidr_el1
+ 	str	w10, [x9, #0x40]
+ 	mrs	x10, sctlr_el1
+ 	str	w10, [x9, #0x4c]
+-	/* Load optional resume diagnostic flags (PA-relative) */
+-	adr_l	x10, exynos9610_resume_flags
+-	ldr	w12, [x10]
+-	str	w12, [x9, #0x04]
++	/* Store sentinel + unconditionally read CPUECTLR/L2CTLR/L2ACTLR (verified safe on v35 #4) */
++	movz	w10, #0x3344
++	movk	w10, #0x1122, lsl #16
++	str	w10, [x9, #0x58]
++	dsb	sy
++	mrs	x10, S3_1_c15_c2_1
++	str	x10, [x9, #0x20]
++	mrs	x10, S3_1_c11_c0_2
++	str	x10, [x9, #0x50]
++	mrs	x10, S3_1_c15_c0_0
++	str	x10, [x9, #0x54]
++	movz	w10, #0x7788
++	movk	w10, #0x5566, lsl #16
++	str	w10, [x9, #0x5c]
++	dsb	sy
+ 	/* BIT(4): skip installing debug VBAR_EL1 (VA, mapped by TTBR1 once M=1) */
+ 	tbnz	w12, #4, .Ldbg_skip_vbar
+ 	ldr	x10, =exynos9610_dbg_vbar
+ 	msr	vbar_el1, x10
+ 	isb
+ .Ldbg_skip_vbar:
+-	/* BIT(5): read IMPDEF CPUECTLR/L2CTLR/L2ACTLR only when requested */
+-	tbz	w12, #5, .Ldbg_skip_impdef
+-	mrs	x10, S3_1_c15_c2_1
+-	str	x10, [x9, #0x20]
+-	mrs	x10, S3_1_c11_c0_2
+-	str	w10, [x9, #0x50]
+-	mrs	x10, S3_1_c15_c0_0
+-	str	w10, [x9, #0x54]
+-.Ldbg_skip_impdef:
+-	/* BIT(2): force CPUECTLR_EL1.SMPEN (bit 6) before enabling D-cache */
++	/* BIT(2): force CPUECTLR_EL1.SMPEN (bit 6) and record updated value at 0xd7c */
+ 	tbz	w12, #2, .Ldbg_skip_smpen
+ 	mrs	x10, S3_1_c15_c2_1
+ 	orr	x10, x10, #(1 << 6)
+ 	msr	S3_1_c15_c2_1, x10
+ 	isb
++	mrs	x10, S3_1_c15_c2_1
++	str	w10, [x9, #0x7c]
+ .Ldbg_skip_smpen:
++	/* BIT(6): force minimal ARMv8 SCTLR_EL1 = 0x30d00801 (M=1 only, C=0, I=0, no 6.12 extras) */
++	tbz	w12, #6, .Ldbg_skip_minsctlr
++	movz	x0, #0x0801
++	movk	x0, #0x30d0, lsl #16
++.Ldbg_skip_minsctlr:
+ 	/* BIT(0): clear SCTLR_EL1.C (bit 2), BIT(1): clear SCTLR_EL1.I (bit 12) */
+ 	tbz	w12, #0, .Ldbg_skip_noc
+ 	bic	x0, x0, #(1 << 2)
+@@ -224,6 +235,11 @@
+ 	dsb	sy
+ 	isb
+ .Ldbg_skip_tlb:
++	/* Save effective sctlr_req to 0xd70 and mark leaving cr2_dump at 0xd74 */
++	str	w0, [x9, #0x70]
++	movz	w10, #0x5a5a
++	movk	w10, #0x5a5a, lsl #16
++	str	w10, [x9, #0x74]
+ 	dsb	sy
+ 3:	ret
+ SYM_CODE_END(exynos9610_cr2_dump)
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -715,6 +715,15 @@
+ 				for (j = 0; j < 64; j++)
+ 					writel(0x0U, bc_base + 0xd00U + j * 4U);
+ 			}
++			writel(READ_ONCE(deep_resume_flags), bc_base + 0xdf0U);
++			writel((u32)(uintptr_t)bc_base, bc_base + 0xdf8U);
++			writel((u32)((u64)(uintptr_t)bc_base >> 32), bc_base + 0xdfcU);
++			{
++				u64 __mp;
++				asm volatile("mrs %0, mpidr_el1" : "=r"(__mp));
++				writel((u32)__mp, bc_base + 0xdc0U);
++			}
++			writel(0x55aa55aaU, bc_base + 0xdc4U);
+ 			WRITE_ONCE(exynos9610_resume_flags, READ_ONCE(deep_resume_flags));
+ 			asm volatile("dc cvac, %0\n\tdc cvac, %1\n\tdsb sy"
+ 				     :: "r"(&exynos9610_resume_flags),
+@@ -997,6 +1006,11 @@
+ 		pr_info("exynos9610-pm: cr3 enmmu=0x%08x ldrbc=0x%08x bcva=0x%08x%08x\n",
+ 			readl(bc_base + 0xd60U), readl(bc_base + 0xd64U),
+ 			readl(bc_base + 0xd6cU), readl(bc_base + 0xd68U));
++		pr_info("exynos9610-pm: cr2c s1=0x%08x s2=0x%08x sctlr_eff=0x%08x cr2end=0x%08x smpen_post=0x%08x emp=0x%08x emark=0x%08x rf_pa=0x%x\n",
++			readl(bc_base + 0xd58U), readl(bc_base + 0xd5cU),
++			readl(bc_base + 0xd70U), readl(bc_base + 0xd74U),
++			readl(bc_base + 0xd7cU), readl(bc_base + 0xdc0U),
++			readl(bc_base + 0xdc4U), readl(bc_base + 0xdf0U));
+ 		pr_info("exynos9610-pm: vbar magic=0x%08x slot=%u esr=0x%08x%08x elr=0x%08x%08x far=0x%08x%08x spsr=0x%08x sctlr=0x%08x sp=0x%08x el=0x%x\n",
+ 			readl(bc_base + 0xd80U), readl(bc_base + 0xd84U),
+ 			readl(bc_base + 0xd8cU), readl(bc_base + 0xd88U),
