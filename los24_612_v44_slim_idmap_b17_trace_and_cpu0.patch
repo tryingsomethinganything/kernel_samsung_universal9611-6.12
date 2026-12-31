@@ -1,0 +1,253 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -139,68 +139,9 @@
+ 	adrp	x2, idmap_pg_dir
+ 	bl	__enable_mmu
+ 	cbz	x21, 3f
+-	ldr	x8, =_cpu_resume
+-	/* BIT(9): post-__enable_mmu M=0 revert probe -> 0x66666666 @ 0x420 */
+-	tbz	w22, #9, 4f
+-	movz	w25, #0x6666
+-	movk	w25, #0x6666, lsl #16
+-	mov	x26, xzr
+-	b	.Lm1_exit
+-4:
+-	/* BIT(12): TTBR1 data read probe (ldr x26, [x8]) -> 0x77777777 @ 0x420, val @ 0x428 */
+-	tbz	w22, #12, 5f
+-	ldr	w26, [x8]
+-	movz	w25, #0x7777
+-	movk	w25, #0x7777, lsl #16
+-	b	.Lm1_exit
+-5:
+-	/* BIT(13): TTBR1 bc_base write probe (str w10, [x20, #0xd60]) -> 0x99999999 @ 0x420 */
+-	tbz	w22, #13, 6f
+-	movz	w25, #0x8888
+-	movk	w25, #0x8888, lsl #16
+-	cbz	x20, 6f
+-	str	w25, [x20, #0xd60]
+-	dsb	sy
+-	movz	w25, #0x9999
+-	movk	w25, #0x9999, lsl #16
+-	mov	x26, x20
+-	b	.Lm1_exit
+-6:
+-	/* BIT(16): M=1 AT S1E1R + TTBR1 reads (bss_rf, bss_bc, stash, s0) -> 0xf9f1f500 */
+-	tbz	w22, #16, .Lm1_b16_skip
+-	at	s1e1r, x20
+-	isb
+-	mrs	x27, par_el1
+-	at	s1e1r, x8
+-	isb
+-	mrs	x28, par_el1
+-	ldr	x14, =exynos9610_resume_flags
+-	at	s1e1r, x14
+-	isb
+-	mrs	x16, par_el1
+-	ldr	w19, [x14]
+-	ldr	x14, =exynos9610_bc_base
+-	ldr	x26, [x14]
+-	ldr	x14, =sleep_save_stash
+-	ldr	x15, [x14]
+-	mov	x23, xzr
+-	cbz	x15, .Lm1_b16_nos0
+-	ldr	x23, [x15]
+-.Lm1_b16_nos0:
+-	movz	w25, #0xbbbb
+-	movk	w25, #0xbbbb, lsl #16
+-	b	.Lm1_exit
+-.Lm1_b16_skip:
+-	b	3f
+-.Lm1_exit:
+-	mrs	x10, sctlr_el1
+-	bic	x10, x10, #1
+-	msr	sctlr_el1, x10
+-	isb
+-	b	exynos9610_m1_ok
++	/* x23 = PA of exynos9610_idmap_mark for BIT(17) _cpu_resume M=0 tracer */
++	adr	x23, exynos9610_idmap_mark
+ 3:
+-	/* Save PA of .Lm1_exit in x23 for BIT(14) TTBR1 fetch probe at _cpu_resume */
+-	adr	x23, .Lm1_exit
+ 	ldr	x8, =_cpu_resume
+ 	br	x8
+ SYM_CODE_END(cpu_resume)
+@@ -230,6 +171,24 @@
+ 1:	wfe
+ 	b	1b
+ SYM_CODE_END(exynos9610_idmap_exc_dump)
++
++/* Callable from TTBR1 with M=1 (TTBR0=idmap_pg_dir): writes x13 -> PA 0xf9f1f580+x12 with M=0.
++ * Clobbers only x9, x10, x11; preserves x0..x8, x12..x29, sp, lr.
++ */
++SYM_CODE_START_LOCAL(exynos9610_idmap_mark)
++	mrs	x10, sctlr_el1
++	bic	x11, x10, #1
++	msr	sctlr_el1, x11
++	isb
++	movz	x9, #0xf580
++	movk	x9, #0xf9f1, lsl #16
++	str	x13, [x9, x12]
++	dsb	sy
++	msr	sctlr_el1, x10
++	isb
++	ret
++SYM_CODE_END(exynos9610_idmap_mark)
++	.balign 16
+ 	.ltorg
+ 	.popsection
+ 
+@@ -280,6 +239,24 @@
+ 	str	xzr, [x10, #0x28]
+ 	str	xzr, [x10, #0x30]
+ 	str	xzr, [x10, #0x38]
++	/* Zero clean 0xf9f1f580..0xf9f1f5ff for BIT(17) _cpu_resume M=0 tracer */
++	add	x10, x13, #0x180
++	str	xzr, [x10, #0x00]
++	str	xzr, [x10, #0x08]
++	str	xzr, [x10, #0x10]
++	str	xzr, [x10, #0x18]
++	str	xzr, [x10, #0x20]
++	str	xzr, [x10, #0x28]
++	str	xzr, [x10, #0x30]
++	str	xzr, [x10, #0x38]
++	str	xzr, [x10, #0x40]
++	str	xzr, [x10, #0x48]
++	str	xzr, [x10, #0x50]
++	str	xzr, [x10, #0x58]
++	str	xzr, [x10, #0x60]
++	str	xzr, [x10, #0x68]
++	str	xzr, [x10, #0x70]
++	str	xzr, [x10, #0x78]
+ 	/* Record PA sym addr & .bss read of exynos9610_bc_base */
+ 	adr_l	x10, exynos9610_bc_base
+ 	str	x10, [x13, #0xe0]
+@@ -515,14 +492,7 @@
+ 
+ SYM_FUNC_START(_cpu_resume)
+ 	cbz	x21, 8f
+-	/* BIT(14): TTBR1 instruction fetch succeeded! Jump back to idmap PA & record 0xaaaaaaaa */
+-	tbz	w22, #14, 7f
+-	movz	w25, #0xaaaa
+-	movk	w25, #0xaaaa, lsl #16
+-	mov	x26, x20
+-	br	x23
+-7:
+-	tbnz	w22, #17, .Lcr_nobc_1
++	tbnz	w22, #17, .Lcr_b17_trace
+ 	cbz	x20, 8f
+ 	movz	w10, #0x5a5a
+ 	movk	w10, #0x5a5a, lsl #16
+@@ -618,6 +588,113 @@
+ .Lcr_nobc_4:
+ 
+ 
++.Lcr_b17_trace:
++	/* 0x580: entered _cpu_resume (zero bc_base/ioremap access) */
++	movz	w12, #0x00
++	movz	w13, #0x1111
++	movk	w13, #0x1111, lsl #16
++	blr	x23
++	/* 0x588: exynos9610_resume_flags read at M=1 */
++	adr_l	x14, exynos9610_resume_flags
++	ldr	w13, [x14]
++	movz	w12, #0x08
++	blr	x23
++	/* 0x590: exynos9610_bc_base read at M=1 */
++	adr_l	x15, exynos9610_bc_base
++	ldr	x13, [x15]
++	movz	w12, #0x10
++	blr	x23
++	/* 0x598: AT S1E1R PAR_EL1 of x20 (bc_base VA) at M=1 */
++	at	s1e1r, x20
++	isb
++	mrs	x13, par_el1
++	movz	w12, #0x18
++	blr	x23
++	/* 0x5a0: AT S1E1R PAR_EL1 of exynos9610_resume_flags VA at M=1 */
++	adr_l	x14, exynos9610_resume_flags
++	at	s1e1r, x14
++	isb
++	mrs	x13, par_el1
++	movz	w12, #0x20
++	blr	x23
++	mov	x0, x19
++	bl	finalise_el2
++	/* 0x5a8: returned from finalise_el2 */
++	movz	w12, #0x28
++	movz	w13, #0x2222
++	movk	w13, #0x2222, lsl #16
++	blr	x23
++	mrs	x1, mpidr_el1
++	/* 0x5b0: raw mpidr_el1 (before compute_mpidr_hash modifies x1) */
++	movz	w12, #0x30
++	mov	x13, x1
++	blr	x23
++	adr_l	x8, mpidr_hash
++	ldr	x2, [x8, #MPIDR_HASH_MASK]
++	ldp	w3, w4, [x8, #MPIDR_HASH_SHIFTS]
++	ldp	w5, w6, [x8, #(MPIDR_HASH_SHIFTS + 8)]
++	compute_mpidr_hash x7, x3, x4, x5, x6, x1, x2
++	/* 0x5b8: computed mpidr_hash index (x7) */
++	movz	w12, #0x38
++	mov	x13, x7
++	blr	x23
++	/* BIT(18): force CPU0 context index (x7 = 0) */
++	tbz	w22, #18, .Lcr_b17_no_f0
++	mov	x7, xzr
++.Lcr_b17_no_f0:
++	/* 0x5c0: sleep_save_stash pointer read at M=1 */
++	ldr_l	x25, sleep_save_stash
++	movz	w12, #0x40
++	mov	x13, x25
++	blr	x23
++	/* 0x5c8: sleep_save_stash[0] (s0) read at M=1 */
++	mov	x26, xzr
++	cbz	x25, .Lcr_b17_nos0
++	ldr	x26, [x25]
++.Lcr_b17_nos0:
++	movz	w12, #0x48
++	mov	x13, x26
++	blr	x23
++	/* 0x5d0: sleep_save_stash[x7] read at M=1 */
++	mov	x26, xzr
++	cbz	x25, .Lcr_b17_nostash
++	ldr	x26, [x25, x7, lsl #3]
++.Lcr_b17_nostash:
++	movz	w12, #0x50
++	mov	x13, x26
++	blr	x23
++	add	x29, x26, #SLEEP_STACK_DATA_CALLEE_REGS
++	add	x28, x26, #SLEEP_STACK_DATA_SYSTEM_REGS
++	ldr	x27, [x28, #CPU_CTX_SP]
++	mov	sp, x27
++	/* 0x5d8: CPU_CTX_SP */
++	movz	w12, #0x58
++	mov	x13, x27
++	blr	x23
++	/* 0x5e0: right before bl cpu_do_resume */
++	movz	w12, #0x60
++	movz	w13, #0x3333
++	movk	w13, #0x3333, lsl #16
++	blr	x23
++	mov	x0, x28
++	bl	cpu_do_resume
++	/* 0x5e8: right after bl cpu_do_resume */
++	movz	w12, #0x68
++	movz	w13, #0x4444
++	movk	w13, #0x4444, lsl #16
++	blr	x23
++	/* 0x5f0: saved lr in sleep_stack_data */
++	ldr	x13, [x29, #8]
++	movz	w12, #0x70
++	blr	x23
++	/* 0x5f8: right before register restore & ret */
++	movz	w12, #0x78
++	movz	w13, #0x5555
++	movk	w13, #0x5555, lsl #16
++	blr	x23
++	b	.Lcr_restore_ret
++
++.Lcr_restore_ret:
+ #if defined(CONFIG_KASAN) && defined(CONFIG_KASAN_STACK)
+ 	mov	x0, sp
+ 	bl	kasan_unpoison_task_stack_below
