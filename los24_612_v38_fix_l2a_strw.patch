@@ -1,0 +1,14 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -194,9 +194,9 @@
+ 	mrs	x10, S3_1_c15_c2_1
+ 	str	x10, [x9, #0x20]
+ 	mrs	x10, S3_1_c11_c0_2
+-	str	x10, [x9, #0x50]
++	str	w10, [x9, #0x50]
+ 	mrs	x10, S3_1_c15_c0_0
+-	str	x10, [x9, #0x54]
++	str	w10, [x9, #0x54]
+ 	movz	w10, #0x7788
+ 	movk	w10, #0x5566, lsl #16
+ 	str	w10, [x9, #0x5c]
