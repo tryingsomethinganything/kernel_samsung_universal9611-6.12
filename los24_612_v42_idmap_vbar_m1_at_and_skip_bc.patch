@@ -1,0 +1,204 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -133,6 +133,7 @@
+ 2:
+ 	bl	__cpu_setup
+ 	bl	exynos9610_cr2_dump
++	adr	x24, exynos9610_idmap_exc_dump
+ 	/* enable the MMU early - so we can access sleep_save_stash by va */
+ 	adrp	x1, swapper_pg_dir
+ 	adrp	x2, idmap_pg_dir
+@@ -165,6 +166,31 @@
+ 	mov	x26, x20
+ 	b	.Lm1_exit
+ 6:
++	/* BIT(16): M=1 AT S1E1R + TTBR1 reads (bss_rf, bss_bc, stash, s0) -> 0xf9f1f500 */
++	tbz	w22, #16, .Lm1_b16_skip
++	at	s1e1r, x20
++	isb
++	mrs	x27, par_el1
++	at	s1e1r, x8
++	isb
++	mrs	x28, par_el1
++	ldr	x14, =exynos9610_resume_flags
++	at	s1e1r, x14
++	isb
++	mrs	x16, par_el1
++	ldr	w19, [x14]
++	ldr	x14, =exynos9610_bc_base
++	ldr	x26, [x14]
++	ldr	x14, =sleep_save_stash
++	ldr	x15, [x14]
++	mov	x23, xzr
++	cbz	x15, .Lm1_b16_nos0
++	ldr	x23, [x15]
++.Lm1_b16_nos0:
++	movz	w25, #0xbbbb
++	movk	w25, #0xbbbb, lsl #16
++	b	.Lm1_exit
++.Lm1_b16_skip:
+ 	b	3f
+ .Lm1_exit:
+ 	mrs	x10, sctlr_el1
+@@ -178,6 +204,32 @@
+ 	ldr	x8, =_cpu_resume
+ 	br	x8
+ SYM_CODE_END(cpu_resume)
++
++/* Executed with M=1 via x24 from exynos9610_dbg_exc; avoids broken x20 (ioremap). */
++SYM_CODE_START_LOCAL(exynos9610_idmap_exc_dump)
++	mrs	x10, sctlr_el1
++	bic	x10, x10, #1
++	msr	sctlr_el1, x10
++	isb
++	movz	x9, #0xfd80
++	movk	x9, #0xf9f1, lsl #16
++	movz	w11, #0xbeef
++	movk	w11, #0xdead, lsl #16
++	str	w11, [x9, #0x00]
++	str	w12, [x9, #0x04]
++	str	x13, [x9, #0x08]
++	str	x14, [x9, #0x10]
++	str	x15, [x9, #0x18]
++	str	w16, [x9, #0x20]
++	str	w17, [x9, #0x24]
++	mov	x11, sp
++	str	w11, [x9, #0x28]
++	mrs	x11, CurrentEL
++	str	w11, [x9, #0x2c]
++	dsb	sy
++1:	wfe
++	b	1b
++SYM_CODE_END(exynos9610_idmap_exc_dump)
+ 	.ltorg
+ 	.popsection
+ 
+@@ -218,6 +270,16 @@
+ 	/* x13 = 0xf9f1f400 (v40 PA params & page-table walk dump; all 64b aligned) */
+ 	movz	x13, #0xf400
+ 	movk	x13, #0xf9f1, lsl #16
++	/* Zero clean 0xf9f1f500..0xf9f1f53f for BIT(16) M=1 AT/read probe */
++	add	x10, x13, #0x100
++	str	xzr, [x10, #0x00]
++	str	xzr, [x10, #0x08]
++	str	xzr, [x10, #0x10]
++	str	xzr, [x10, #0x18]
++	str	xzr, [x10, #0x20]
++	str	xzr, [x10, #0x28]
++	str	xzr, [x10, #0x30]
++	str	xzr, [x10, #0x38]
+ 	/* Record PA sym addr & .bss read of exynos9610_bc_base */
+ 	adr_l	x10, exynos9610_bc_base
+ 	str	x10, [x13, #0xe0]
+@@ -410,6 +472,20 @@
+ 	movk	x9, #0xf9f1, lsl #16
+ 	str	w25, [x9, #0x20]
+ 	str	x26, [x9, #0x28]
++	movz	w10, #0xbbbb
++	movk	w10, #0xbbbb, lsl #16
++	cmp	w25, w10
++	b.ne	.Lm1_nob16
++	movz	x9, #0xf500
++	movk	x9, #0xf9f1, lsl #16
++	str	w19, [x9, #0x00]
++	str	x27, [x9, #0x08]
++	str	x28, [x9, #0x10]
++	str	x23, [x9, #0x18]
++	str	x26, [x9, #0x20]
++	str	x15, [x9, #0x28]
++	str	x16, [x9, #0x30]
++.Lm1_nob16:
+ 	dsb	sy
+ 1:	wfe
+ 	b	1b
+@@ -426,27 +502,13 @@
+ SYM_CODE_END(exynos9610_dbg_vbar)
+ 
+ SYM_CODE_START_LOCAL(exynos9610_dbg_exc)
+-	cbz	x20, 1f
+-	add	x9, x20, #0xd80
+-	movz	w11, #0xbeef
+-	movk	w11, #0xdead, lsl #16
+-	str	w11, [x9, #0x00]
+-	str	w12, [x9, #0x04]
+-	mrs	x11, esr_el1
+-	str	x11, [x9, #0x08]
+-	mrs	x11, elr_el1
+-	str	x11, [x9, #0x10]
+-	mrs	x11, far_el1
+-	str	x11, [x9, #0x18]
+-	mrs	x11, spsr_el1
+-	str	w11, [x9, #0x20]
+-	mrs	x11, sctlr_el1
+-	str	w11, [x9, #0x24]
+-	mov	x11, sp
+-	str	w11, [x9, #0x28]
+-	mrs	x11, CurrentEL
+-	str	w11, [x9, #0x2c]
+-	dsb	sy
++	mrs	x13, esr_el1
++	mrs	x14, elr_el1
++	mrs	x15, far_el1
++	mrs	x16, spsr_el1
++	mrs	x17, sctlr_el1
++	cbz	x24, 1f
++	br	x24
+ 1:	wfe
+ 	b	1b
+ SYM_CODE_END(exynos9610_dbg_exc)
+@@ -460,6 +522,7 @@
+ 	mov	x26, x20
+ 	br	x23
+ 7:
++	tbnz	w22, #17, .Lcr_nobc_1
+ 	cbz	x20, 8f
+ 	movz	w10, #0x5a5a
+ 	movk	w10, #0x5a5a, lsl #16
+@@ -486,8 +549,10 @@
+ 	str	w10, [x9, #0xfcc]
+ 	dsb	sy
+ 4:
++.Lcr_nobc_1:
+ 	mov	x0, x19
+ 	bl	finalise_el2
++	tbnz	w22, #17, .Lcr_nobc_2
+ 	ldr_l	x9, exynos9610_bc_base
+ 	cbz	x9, 5f
+ 	ldr	w10, [x9, #0xf04]
+@@ -500,6 +565,7 @@
+ 	str	w10, [x9, #0xfd0]
+ 	dsb	sy
+ 5:
++.Lcr_nobc_2:
+ 
+ 	mrs	x1, mpidr_el1
+ 	adr_l	x8, mpidr_hash		// x8 = struct mpidr_hash virt address
+@@ -518,6 +584,7 @@
+ 	/* load sp from context */
+ 	ldr	x2, [x0, #CPU_CTX_SP]
+ 	mov	sp, x2
++	tbnz	w22, #17, .Lcr_nobc_3
+ 	ldr_l	x9, exynos9610_bc_base
+ 	cbz	x9, 6f
+ 	ldr	w10, [x9, #0xf04]
+@@ -530,10 +597,12 @@
+ 	str	w10, [x9, #0xfd4]
+ 	dsb	sy
+ 6:
++.Lcr_nobc_3:
+ 	/*
+ 	 * cpu_do_resume expects x0 to contain context address pointer
+ 	 */
+ 	bl	cpu_do_resume
++	tbnz	w22, #17, .Lcr_nobc_4
+ 	ldr_l	x9, exynos9610_bc_base
+ 	cbz	x9, 7f
+ 	ldr	w10, [x9, #0xf04]
+@@ -546,6 +615,7 @@
+ 	str	w10, [x9, #0xfd8]
+ 	dsb	sy
+ 7:
++.Lcr_nobc_4:
+ 
+ 
+ #if defined(CONFIG_KASAN) && defined(CONFIG_KASAN_STACK)
