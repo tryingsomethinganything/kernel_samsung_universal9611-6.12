@@ -1,0 +1,179 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -384,7 +384,9 @@
+ 	b.ne	.Lptw_bc_done
+ 	and	x15, x16, #0x0000fffffffff000
+ 	ubfx	x16, x20, #12, #9
+-	ldr	x16, [x15, x16, lsl #3]
++	add	x17, x15, x16, lsl #3
++	str	x17, [x13, #0x1b0]
++	ldr	x16, [x17]
+ 	str	x16, [x13, #0x90]
+ .Lptw_bc_done:
+ 	/* BIT(4): skip installing debug VBAR_EL1 */
+@@ -458,6 +460,29 @@
+ 	dsb	sy
+ 	isb
+ .Ldbg_skip_tlb:
++	/* v46 M=0 sentinel readbacks -> 0xf9f1f580..0xf9f1f5a8 */
++	adr_l	x10, v46_data_magic
++	str	x10, [x13, #0x1a0]
++	ldr	x11, [x10]
++	str	x11, [x13, #0x180]
++	adr_l	x10, v46_bss_page
++	str	x10, [x13, #0x1a8]
++	ldr	x11, [x10]
++	str	x11, [x13, #0x188]
++	adr_l	x10, v46_page_pa
++	ldr	x11, [x10]
++	str	x11, [x13, #0x190]
++	movz	x14, #0x8000, lsl #16
++	cmp	x11, x14
++	b.lo	.Lv46_nopg
++	movz	x14, #0x000a, lsl #32
++	cmp	x11, x14
++	b.hs	.Lv46_nopg
++	tst	x11, #0xfff
++	b.ne	.Lv46_nopg
++	ldr	x11, [x11]
++	str	x11, [x13, #0x198]
++.Lv46_nopg:
+ 	str	w0, [x13, #0xb0]
+ 	movz	w10, #0x5a5a
+ 	movk	w10, #0x5a5a, lsl #16
+@@ -647,6 +672,38 @@
+ 	movz	w12, #0x91
+ 	br	x24
+ .Lcr_b17_no_s1:
++	cmp	w28, #5
++	b.ne	.Lcr_b17_no_s5
++	adr_l	x14, v46_data_magic
++	ldr	x13, [x14]
++	adr_l	x15, v46_bss_page
++	ldr	x14, [x15]
++	adr_l	x15, v46_page_pa
++	ldr	x15, [x15]
++	mov	w16, wzr
++	adr_l	x10, exynos9610_bc_base
++	ldr	x11, [x10]
++	cbz	x11, 10f
++	orr	w16, w16, #1
++10:
++	adr_l	x10, exynos9610_resume_flags
++	ldr	w11, [x10]
++	cbz	w11, 11f
++	orr	w16, w16, #2
++11:
++	cbz	x13, 12f
++	orr	w16, w16, #4
++12:
++	cbz	x14, 13f
++	orr	w16, w16, #8
++13:
++	cbz	x15, 14f
++	orr	w16, w16, #16
++14:
++	mov	w17, w23
++	movz	w12, #0x95
++	br	x24
++.Lcr_b17_no_s5:
+ 	mov	x0, x19
+ 	bl	finalise_el2
+ 	cmp	w28, #4
+@@ -705,6 +762,17 @@
+ 	mrs	x25, ttbr0_el1
+ 	mrs	x26, tcr_el1
+ 	bl	cpu_do_resume
++	cmp	w28, #6
++	b.ne	.Lcr_b17_no_s6
++	movz	w0, #0x0009
++	movk	w0, #0x8400, lsl #16
++	mov	x1, xzr
++	mov	x2, xzr
++	mov	x3, xzr
++	smc	#0
++15:	wfe
++	b	15b
++.Lcr_b17_no_s6:
+ 	cmp	w28, #3
+ 	b.ne	.Lcr_b17_done
+ 	ldr	x13, [x29, #8]
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -78,6 +78,10 @@
+ extern unsigned long *sleep_save_stash;
+ extern pgd_t idmap_pg_dir[];
+ extern pgd_t swapper_pg_dir[];
++u64 v46_data_magic = 0x1122334455667788ULL;
++u64 v46_bss_page[512] __aligned(4096);
++u64 v46_page_pa = 1ULL;
++static u64 *v46_page_ptr;
+ 
+ static void v40_civac_range(const void *p, unsigned int sz)
+ {
+@@ -774,6 +778,46 @@
+ 				asm volatile("mrs %0, mpidr_el1" : "=r"(__mp));
+ 				writel((u32)__mp, bc_base + 0x484U);
+ 				writel(0x55aa55aaU, bc_base + 0x4acU);
++				{
++					unsigned int __k;
++					u64 __va = (u64)(uintptr_t)bc_base;
++					u64 *__pg = (u64 *)swapper_pg_dir;
++					u64 __l1 = __pg[(__va >> 30) & 0x1ffU];
++					u64 __l2 = 0, __l3 = 0, __l3pa = 0;
++					for (__k = 0; __k < 32; __k++)
++						writel(0x0U, bc_base + 0x580U + __k * 4U);
++					if ((__l1 & 3ULL) == 3ULL) {
++						u64 *__l2t = phys_to_virt(__l1 & 0x0000fffffffff000ULL);
++						__l2 = __l2t[(__va >> 21) & 0x1ffU];
++						if ((__l2 & 3ULL) == 3ULL) {
++							u64 __l3b = __l2 & 0x0000fffffffff000ULL;
++							__l3pa = __l3b + ((__va >> 12) & 0x1ffU) * 8ULL;
++							__l3 = *(u64 *)phys_to_virt(__l3pa);
++						}
++					}
++					writel((u32)__l1, bc_base + 0x5c0U);
++					writel((u32)(__l1 >> 32), bc_base + 0x5c4U);
++					writel((u32)__l2, bc_base + 0x5c8U);
++					writel((u32)(__l2 >> 32), bc_base + 0x5ccU);
++					writel((u32)__l3, bc_base + 0x5d0U);
++					writel((u32)(__l3 >> 32), bc_base + 0x5d4U);
++					writel((u32)__l3pa, bc_base + 0x5d8U);
++					writel((u32)(__l3pa >> 32), bc_base + 0x5dcU);
++					WRITE_ONCE(v46_data_magic, 0xa5a51234dead5678ULL);
++					WRITE_ONCE(v46_bss_page[0], 0xb6b64321beef8765ULL);
++					if (!v46_page_ptr)
++						v46_page_ptr = (u64 *)get_zeroed_page(GFP_ATOMIC);
++					if (v46_page_ptr) {
++						WRITE_ONCE(*v46_page_ptr, 0xc7c755aa99663311ULL);
++						WRITE_ONCE(v46_page_pa, (u64)virt_to_phys(v46_page_ptr));
++						v40_civac_range(v46_page_ptr, 64);
++					}
++					v40_civac_range(&v46_data_magic, 64);
++					v40_civac_range(v46_bss_page, 64);
++					v40_civac_range(&v46_page_pa, 64);
++					writel((u32)v46_page_pa, bc_base + 0x5e0U);
++					writel((u32)(v46_page_pa >> 32), bc_base + 0x5e4U);
++				}
+ 				if (sleep_save_stash) {
+ 					writel((u32)sleep_save_stash[0], bc_base + 0x4c8U);
+ 					writel((u32)(sleep_save_stash[0] >> 32), bc_base + 0x4ccU);
+@@ -1108,4 +1152,18 @@
+ 			readl(bc_base + 0x49cU), readl(bc_base + 0x498U),
+ 			readl(bc_base + 0x4ccU), readl(bc_base + 0x4c8U),
+ 			readl(bc_base + 0x4d4U), readl(bc_base + 0x4d0U));
++		pr_info("exynos9610-pm: v46m data=0x%08x%08x bss=0x%08x%08x pgpa=0x%08x%08x pgv=0x%08x%08x dpa=0x%08x%08x bpa=0x%08x%08x pre_pgpa=0x%08x%08x\n",
++			readl(bc_base + 0x584U), readl(bc_base + 0x580U),
++			readl(bc_base + 0x58cU), readl(bc_base + 0x588U),
++			readl(bc_base + 0x594U), readl(bc_base + 0x590U),
++			readl(bc_base + 0x59cU), readl(bc_base + 0x598U),
++			readl(bc_base + 0x5a4U), readl(bc_base + 0x5a0U),
++			readl(bc_base + 0x5acU), readl(bc_base + 0x5a8U),
++			readl(bc_base + 0x5e4U), readl(bc_base + 0x5e0U));
++		pr_info("exynos9610-pm: v46p pre_l1=0x%08x%08x pre_l2=0x%08x%08x pre_l3=0x%08x%08x pre_l3pa=0x%08x%08x m0_l3pa=0x%08x%08x\n",
++			readl(bc_base + 0x5c4U), readl(bc_base + 0x5c0U),
++			readl(bc_base + 0x5ccU), readl(bc_base + 0x5c8U),
++			readl(bc_base + 0x5d4U), readl(bc_base + 0x5d0U),
++			readl(bc_base + 0x5dcU), readl(bc_base + 0x5d8U),
++			readl(bc_base + 0x5b4U), readl(bc_base + 0x5b0U));
+ 		pr_info("exynos9610-pm: vbar magic=0x%08x slot=%u esr=0x%08x%08x elr=0x%08x%08x far=0x%08x%08x spsr=0x%08x sctlr=0x%08x sp=0x%08x el=0x%x\n",
