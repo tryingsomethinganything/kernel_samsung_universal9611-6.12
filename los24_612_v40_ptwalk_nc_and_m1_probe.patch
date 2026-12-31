@@ -1,0 +1,355 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -137,6 +137,14 @@
+ 	adrp	x1, swapper_pg_dir
+ 	adrp	x2, idmap_pg_dir
+ 	bl	__enable_mmu
++	cbz	x21, 3f
++	tbz	w22, #9, 3f
++	mrs	x10, sctlr_el1
++	bic	x10, x10, #1
++	msr	sctlr_el1, x10
++	isb
++	b	exynos9610_m1_ok
++3:
+ 	ldr	x8, =_cpu_resume
+ 	br	x8
+ SYM_CODE_END(cpu_resume)
+@@ -177,39 +185,166 @@
+ 	str	w10, [x9, #0x48]
+ 	ldr	x11, [x10]
+ 	str	x11, [x9, #0x30]
++	/* x13 = 0xf9f1f400 (v40 PA params & page-table walk dump; all 64b aligned) */
++	movz	x13, #0xf400
++	movk	x13, #0xf9f1, lsl #16
++	/* Record PA sym addr & .bss read of exynos9610_bc_base */
+ 	adr_l	x10, exynos9610_bc_base
+-	ldr	x20, [x10]
++	str	x10, [x13, #0xe0]
++	ldr	x11, [x10]
++	str	x11, [x13, #0x18]
++	/* Use PA bc_base from 0xf9f1f408 */
++	ldr	x20, [x13, #0x08]
+ 	str	x20, [x9, #0x38]
+ 	mrs	x10, mpidr_el1
+ 	str	w10, [x9, #0x40]
++	mrs	x10, midr_el1
++	str	w10, [x13, #0x80]
+ 	mrs	x10, sctlr_el1
+ 	str	w10, [x9, #0x4c]
+-	/* Load optional resume diagnostic flags (PA-relative) */
++	/* Record PA sym addr & .bss read of exynos9610_resume_flags */
+ 	adr_l	x10, exynos9610_resume_flags
+-	ldr	w12, [x10]
++	str	x10, [x13, #0xd8]
++	ldr	w11, [x10]
++	str	w11, [x13, #0x10]
++	/* Record PA read of sleep_save_stash */
++	adr_l	x10, sleep_save_stash
++	ldr	x11, [x10]
++	str	x11, [x13, #0x98]
++	/* Load PA rflags from 0xf9f1f400 (NO .bss dependency!) and save in x22 */
++	ldr	w12, [x13, #0x00]
++	mov	x22, x12
+ 	str	w12, [x9, #0x04]
+-	/* BIT(4): skip installing debug VBAR_EL1 (VA, mapped by TTBR1 once M=1) */
++	/* Walk idmap_pg_dir (4-level, 48-bit VA) for cpu_resume PA */
++	adrp	x14, cpu_resume
++	add	x14, x14, :lo12:cpu_resume
++	str	x14, [x13, #0x50]
++	adrp	x15, idmap_pg_dir
++	ubfx	x16, x14, #39, #9
++	ldr	x16, [x15, x16, lsl #3]
++	str	x16, [x13, #0x30]
++	and	x17, x16, #3
++	cmp	x17, #3
++	b.ne	.Lptw_id_done
++	and	x15, x16, #0x0000fffffffff000
++	ubfx	x16, x14, #30, #9
++	ldr	x16, [x15, x16, lsl #3]
++	str	x16, [x13, #0x38]
++	and	x17, x16, #3
++	cmp	x17, #3
++	b.ne	.Lptw_id_done
++	and	x15, x16, #0x0000fffffffff000
++	ubfx	x16, x14, #21, #9
++	ldr	x16, [x15, x16, lsl #3]
++	str	x16, [x13, #0x40]
++	and	x17, x16, #3
++	cmp	x17, #3
++	b.ne	.Lptw_id_done
++	and	x15, x16, #0x0000fffffffff000
++	ubfx	x16, x14, #12, #9
++	ldr	x16, [x15, x16, lsl #3]
++	str	x16, [x13, #0x48]
++.Lptw_id_done:
++	/* Walk swapper_pg_dir (3-level, 39-bit VA) for _cpu_resume VA */
++	ldr	x14, =_cpu_resume
++	str	x14, [x13, #0x78]
++	adrp	x15, swapper_pg_dir
++	ubfx	x16, x14, #30, #9
++	ldr	x16, [x15, x16, lsl #3]
++	str	x16, [x13, #0x58]
++	and	x17, x16, #3
++	cmp	x17, #3
++	b.ne	.Lptw_sw_done
++	and	x15, x16, #0x0000fffffffff000
++	ubfx	x16, x14, #21, #9
++	ldr	x16, [x15, x16, lsl #3]
++	str	x16, [x13, #0x60]
++	and	x17, x16, #3
++	cmp	x17, #3
++	b.ne	.Lptw_sw_done
++	and	x15, x16, #0x0000fffffffff000
++	ubfx	x16, x14, #12, #9
++	ldr	x16, [x15, x16, lsl #3]
++	str	x16, [x13, #0x68]
++.Lptw_sw_done:
++	/* Walk swapper_pg_dir (3-level, 39-bit VA) for bc_base VA (x20) */
++	cbz	x20, .Lptw_bc_done
++	adrp	x15, swapper_pg_dir
++	ubfx	x16, x20, #30, #9
++	ldr	x16, [x15, x16, lsl #3]
++	str	x16, [x13, #0xc0]
++	and	x17, x16, #3
++	cmp	x17, #3
++	b.ne	.Lptw_bc_done
++	and	x15, x16, #0x0000fffffffff000
++	ubfx	x16, x20, #21, #9
++	ldr	x16, [x15, x16, lsl #3]
++	str	x16, [x13, #0x88]
++	and	x17, x16, #3
++	cmp	x17, #3
++	b.ne	.Lptw_bc_done
++	and	x15, x16, #0x0000fffffffff000
++	ubfx	x16, x20, #12, #9
++	ldr	x16, [x15, x16, lsl #3]
++	str	x16, [x13, #0x90]
++.Lptw_bc_done:
++	/* BIT(4): skip installing debug VBAR_EL1 */
+ 	tbnz	w12, #4, .Ldbg_skip_vbar
+ 	ldr	x10, =exynos9610_dbg_vbar
+ 	msr	vbar_el1, x10
+ 	isb
+ .Ldbg_skip_vbar:
+-	/* BIT(5): read IMPDEF CPUECTLR/L2CTLR/L2ACTLR only when requested */
++	/* BIT(5): read IMPDEF CPUECTLR/L2CTLR/L2ACTLR (ALL 32-bit str w10 for 0x50/0x54!) */
+ 	tbz	w12, #5, .Ldbg_skip_impdef
++	movz	w10, #0x3344
++	movk	w10, #0x1122, lsl #16
++	str	w10, [x9, #0x58]
++	dsb	sy
+ 	mrs	x10, S3_1_c15_c2_1
+ 	str	x10, [x9, #0x20]
+ 	mrs	x10, S3_1_c11_c0_2
+ 	str	w10, [x9, #0x50]
+ 	mrs	x10, S3_1_c15_c0_0
+ 	str	w10, [x9, #0x54]
++	movz	w10, #0x7788
++	movk	w10, #0x5566, lsl #16
++	str	w10, [x9, #0x5c]
++	dsb	sy
+ .Ldbg_skip_impdef:
+-	/* BIT(2): force CPUECTLR_EL1.SMPEN (bit 6) before enabling D-cache */
++	/* BIT(2): force CPUECTLR_EL1.SMPEN (bit 6) and log to 0x4b4 */
+ 	tbz	w12, #2, .Ldbg_skip_smpen
+ 	mrs	x10, S3_1_c15_c2_1
+ 	orr	x10, x10, #(1 << 6)
+ 	msr	S3_1_c15_c2_1, x10
+ 	isb
++	mrs	x10, S3_1_c15_c2_1
++	str	w10, [x13, #0xb4]
+ .Ldbg_skip_smpen:
++	/* BIT(10): force L2ACTLR_EL1 bit 31 and log to 0x4b8 */
++	tbz	w12, #10, .Ldbg_skip_l2a
++	mrs	x10, S3_1_c15_c0_0
++	orr	x10, x10, #(1 << 31)
++	msr	S3_1_c15_c0_0, x10
++	isb
++	mrs	x10, S3_1_c15_c0_0
++	str	w10, [x13, #0xb8]
++.Ldbg_skip_l2a:
++	/* BIT(8): force non-cacheable TCR_EL1 page-table walks (IRGN/ORGN = 00) */
++	tbz	w12, #8, .Ldbg_skip_nctcr
++	mrs	x10, tcr_el1
++	movz	x11, #0x0f00
++	movk	x11, #0x0f00, lsl #16
++	bic	x10, x10, x11
++	msr	tcr_el1, x10
++	isb
++.Ldbg_skip_nctcr:
++	mrs	x10, tcr_el1
++	str	x10, [x13, #0xa0]
++	/* BIT(6): minimal ARMv8 SCTLR_EL1 = 0x30d00801 (M=1, C=0, I=0) */
++	tbz	w12, #6, .Ldbg_skip_minsctlr
++	movz	x0, #0x0801
++	movk	x0, #0x30d0, lsl #16
++.Ldbg_skip_minsctlr:
+ 	/* BIT(0): clear SCTLR_EL1.C (bit 2), BIT(1): clear SCTLR_EL1.I (bit 12) */
+ 	tbz	w12, #0, .Ldbg_skip_noc
+ 	bic	x0, x0, #(1 << 2)
+@@ -224,9 +359,25 @@
+ 	dsb	sy
+ 	isb
+ .Ldbg_skip_tlb:
++	str	w0, [x13, #0xb0]
++	movz	w10, #0x5a5a
++	movk	w10, #0x5a5a, lsl #16
++	str	w10, [x13, #0xa8]
+ 	dsb	sy
+ 3:	ret
+ SYM_CODE_END(exynos9610_cr2_dump)
++
++/* Reached only with M=0 when BIT(9) is set right after bl __enable_mmu returns */
++SYM_CODE_START_LOCAL(exynos9610_m1_ok)
++	movz	x9, #0xf400
++	movk	x9, #0xf9f1, lsl #16
++	movz	w10, #0x6666
++	movk	w10, #0x6666, lsl #16
++	str	w10, [x9, #0x20]
++	dsb	sy
++1:	wfe
++	b	1b
++SYM_CODE_END(exynos9610_m1_ok)
+ 	.ltorg
+ 
+ 	.balign 2048
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -75,6 +75,53 @@
+ static bool deep_clear_wkstat;
+ static bool deep_breadcrumb;
+ void __iomem *exynos9610_bc_base;
++extern unsigned long *sleep_save_stash;
++extern char idmap_pg_dir[];
++extern char swapper_pg_dir[];
++
++static void v40_civac_range(const void *p, unsigned int sz)
++{
++	uintptr_t a = (uintptr_t)p & ~(uintptr_t)63U;
++	uintptr_t end = (uintptr_t)p + sz;
++
++	for (; a < end; a += 64U)
++		asm volatile("dc civac, %0" :: "r"(a) : "memory");
++	dsb(sy);
++}
++
++static void v40_flush_dcache_all(void)
++{
++	u64 clidr;
++	unsigned int loc, level;
++
++	asm volatile("mrs %0, clidr_el1" : "=r"(clidr));
++	loc = (unsigned int)((clidr >> 24) & 7U);
++	for (level = 0; level < loc; level++) {
++		unsigned int ctype = (unsigned int)((clidr >> (level * 3U)) & 7U);
++		u64 csselr, ccsidr;
++		unsigned int line_shift, assoc, sets, way, set, way_shift;
++
++		if (ctype < 2U)
++			continue;
++		csselr = (u64)level << 1;
++		asm volatile("msr csselr_el1, %1\n\tisb\n\tmrs %0, ccsidr_el1"
++			     : "=&r"(ccsidr) : "r"(csselr));
++		line_shift = (unsigned int)(ccsidr & 7U) + 4U;
++		assoc = (unsigned int)((ccsidr >> 3) & 0x3ffU) + 1U;
++		sets = (unsigned int)((ccsidr >> 13) & 0x7fffU) + 1U;
++		way_shift = (assoc > 1U) ? (unsigned int)__builtin_clz(assoc - 1U) : 32U;
++		for (way = 0; way < assoc; way++) {
++			for (set = 0; set < sets; set++) {
++				u64 val = ((u64)level << 1) |
++					  ((u64)way << way_shift) |
++					  ((u64)set << line_shift);
++				asm volatile("dc cisw, %0" :: "r"(val) : "memory");
++			}
++		}
++	}
++	dsb(sy);
++	isb();
++}
+ u32 exynos9610_resume_flags;
+ static unsigned int deep_resume_flags;
+ static void __iomem *bc_base;
+@@ -715,8 +762,41 @@
+ 				for (j = 0; j < 64; j++)
+ 					writel(0x0U, bc_base + 0xd00U + j * 4U);
++				for (j = 0; j < 64; j++)
++					writel(0x0U, bc_base + 0x400U + j * 4U);
+ 			}
+-			WRITE_ONCE(exynos9610_resume_flags, READ_ONCE(deep_resume_flags));
+-			asm volatile("dc cvac, %0\n\tdc cvac, %1\n\tdsb sy"
+-				     :: "r"(&exynos9610_resume_flags),
+-					"r"(&exynos9610_bc_base) : "memory");
++			{
++				u32 __rf = READ_ONCE(deep_resume_flags);
++				u64 __mp;
++
++				writel(__rf, bc_base + 0x400U);
++				writel((u32)(uintptr_t)bc_base, bc_base + 0x408U);
++				writel((u32)((u64)(uintptr_t)bc_base >> 32), bc_base + 0x40cU);
++				asm volatile("mrs %0, mpidr_el1" : "=r"(__mp));
++				writel((u32)__mp, bc_base + 0x484U);
++				writel(0x55aa55aaU, bc_base + 0x4acU);
++				if (sleep_save_stash) {
++					writel((u32)sleep_save_stash[0], bc_base + 0x4c8U);
++					writel((u32)(sleep_save_stash[0] >> 32), bc_base + 0x4ccU);
++					writel((u32)sleep_save_stash[4], bc_base + 0x4d0U);
++					writel((u32)(sleep_save_stash[4] >> 32), bc_base + 0x4d4U);
++				}
++				WRITE_ONCE(exynos9610_resume_flags, __rf);
++				if (__rf & 128U) {
++					v40_civac_range(&exynos9610_resume_flags, 64);
++					v40_civac_range(&exynos9610_bc_base, 64);
++					v40_civac_range(idmap_pg_dir, 4096);
++					v40_civac_range(swapper_pg_dir, 4096);
++					if (sleep_save_stash)
++						v40_civac_range(sleep_save_stash, 64);
++					writel(0x77117711U, bc_base + 0x4bcU);
++				} else {
++					asm volatile("dc cvac, %0\n\tdc cvac, %1\n\tdsb sy"
++						     :: "r"(&exynos9610_resume_flags),
++							"r"(&exynos9610_bc_base) : "memory");
++				}
++				if (__rf & 2048U) {
++					v40_flush_dcache_all();
++					writel(0x11771177U, bc_base + 0x4bcU);
++				}
++			}
+ 			dsb(sy);
+@@ -997,4 +1077,36 @@
+ 		pr_info("exynos9610-pm: cr3 enmmu=0x%08x ldrbc=0x%08x bcva=0x%08x%08x\n",
+ 			readl(bc_base + 0xd60U), readl(bc_base + 0xd64U),
+ 			readl(bc_base + 0xd6cU), readl(bc_base + 0xd68U));
++		pr_info("exynos9610-pm: v40 s=0x%x/0x%x rf=0x%x bss_rf=0x%x bss_bc=0x%08x%08x m1=0x%x midr=0x%x emp=0x%x em=0x%x end=0x%x\n",
++			readl(bc_base + 0xd58U), readl(bc_base + 0xd5cU),
++			readl(bc_base + 0x400U), readl(bc_base + 0x410U),
++			readl(bc_base + 0x41cU), readl(bc_base + 0x418U),
++			readl(bc_base + 0x420U), readl(bc_base + 0x480U),
++			readl(bc_base + 0x484U), readl(bc_base + 0x4acU),
++			readl(bc_base + 0x4a8U));
++		pr_info("exynos9610-pm: v40b seff=0x%x tcre=0x%08x%08x smp=0x%x l2ap=0x%x dc=0x%x prf=0x%08x%08x pbc=0x%08x%08x\n",
++			readl(bc_base + 0x4b0U),
++			readl(bc_base + 0x4a4U), readl(bc_base + 0x4a0U),
++			readl(bc_base + 0x4b4U), readl(bc_base + 0x4b8U),
++			readl(bc_base + 0x4bcU),
++			readl(bc_base + 0x4dcU), readl(bc_base + 0x4d8U),
++			readl(bc_base + 0x4e4U), readl(bc_base + 0x4e0U));
++		pr_info("exynos9610-pm: ptw_id pa=0x%08x%08x l0=0x%08x%08x l1=0x%08x%08x l2=0x%08x%08x l3=0x%08x%08x\n",
++			readl(bc_base + 0x454U), readl(bc_base + 0x450U),
++			readl(bc_base + 0x434U), readl(bc_base + 0x430U),
++			readl(bc_base + 0x43cU), readl(bc_base + 0x438U),
++			readl(bc_base + 0x444U), readl(bc_base + 0x440U),
++			readl(bc_base + 0x44cU), readl(bc_base + 0x448U));
++		pr_info("exynos9610-pm: ptw_sw va=0x%08x%08x l1=0x%08x%08x l2=0x%08x%08x l3=0x%08x%08x\n",
++			readl(bc_base + 0x47cU), readl(bc_base + 0x478U),
++			readl(bc_base + 0x45cU), readl(bc_base + 0x458U),
++			readl(bc_base + 0x464U), readl(bc_base + 0x460U),
++			readl(bc_base + 0x46cU), readl(bc_base + 0x468U));
++		pr_info("exynos9610-pm: ptw_bc l1=0x%08x%08x l2=0x%08x%08x l3=0x%08x%08x stash=0x%08x%08x s0=0x%08x%08x s4=0x%08x%08x\n",
++			readl(bc_base + 0x4c4U), readl(bc_base + 0x4c0U),
++			readl(bc_base + 0x48cU), readl(bc_base + 0x488U),
++			readl(bc_base + 0x494U), readl(bc_base + 0x490U),
++			readl(bc_base + 0x49cU), readl(bc_base + 0x498U),
++			readl(bc_base + 0x4ccU), readl(bc_base + 0x4c8U),
++			readl(bc_base + 0x4d4U), readl(bc_base + 0x4d0U));
+ 		pr_info("exynos9610-pm: vbar magic=0x%08x slot=%u esr=0x%08x%08x elr=0x%08x%08x far=0x%08x%08x spsr=0x%08x sctlr=0x%08x sp=0x%08x el=0x%x\n",
