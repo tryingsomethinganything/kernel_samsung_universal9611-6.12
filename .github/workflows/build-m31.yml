@@ -345,6 +345,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v38 fix unaligned L2ACTLR store in cr2_dump patch
+        run: |
+          if [ -f los24_612_v38_fix_l2a_strw.patch ]; then
+            git apply --check los24_612_v38_fix_l2a_strw.patch
+            git apply los24_612_v38_fix_l2a_strw.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v38_fix_l2a_strw.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
