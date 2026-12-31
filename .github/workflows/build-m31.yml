@@ -323,14 +323,14 @@ jobs:
             exit 1
           fi
 
-      - name: Apply v39 clean PA rflags and enmmu_dbg patch
+      - name: Apply v40 page-table walk, NC TCR, M=1 probe, and dc cisw patch
         run: |
-          if [ -f los24_612_v39_clean_pa_enmmu_diag.patch ]; then
-            git apply --check los24_612_v39_clean_pa_enmmu_diag.patch
-            git apply los24_612_v39_clean_pa_enmmu_diag.patch
+          if [ -f los24_612_v40_ptwalk_nc_and_m1_probe.patch ]; then
+            git apply --check los24_612_v40_ptwalk_nc_and_m1_probe.patch
+            git apply los24_612_v40_ptwalk_nc_and_m1_probe.patch
             git diff --stat
           else
-            echo "ERROR: los24_612_v39_clean_pa_enmmu_diag.patch not found in repo root"
+            echo "ERROR: los24_612_v40_ptwalk_nc_and_m1_probe.patch not found in repo root"
             exit 1
           fi
 
