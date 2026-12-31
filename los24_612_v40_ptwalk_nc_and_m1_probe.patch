@@ -221,8 +221,8 @@
  static bool deep_breadcrumb;
  void __iomem *exynos9610_bc_base;
 +extern unsigned long *sleep_save_stash;
-+extern char idmap_pg_dir[];
-+extern char swapper_pg_dir[];
++extern pgd_t idmap_pg_dir[];
++extern pgd_t swapper_pg_dir[];
 +
 +static void v40_civac_range(const void *p, unsigned int sz)
 +{
