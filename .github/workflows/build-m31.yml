@@ -345,6 +345,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v42 idmap VBAR catcher, M=1 AT/read probe, and skip-bc_base patch
+        run: |
+          if [ -f los24_612_v42_idmap_vbar_m1_at_and_skip_bc.patch ]; then
+            git apply --check los24_612_v42_idmap_vbar_m1_at_and_skip_bc.patch
+            git apply los24_612_v42_idmap_vbar_m1_at_and_skip_bc.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v42_idmap_vbar_m1_at_and_skip_bc.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
