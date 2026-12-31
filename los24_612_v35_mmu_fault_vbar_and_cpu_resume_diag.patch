@@ -1,18 +1,39 @@
 --- a/kernel-6.12/arch/arm64/kernel/sleep.S
 +++ b/kernel-6.12/arch/arm64/kernel/sleep.S
-@@ -132,6 +132,8 @@
+@@ -132,6 +132,21 @@
  	dsb	sy
  2:
  	bl	__cpu_setup
++	bl	exynos9610_cr2_dump
++	/* enable the MMU early - so we can access sleep_save_stash by va */
++	adrp	x1, swapper_pg_dir
++	adrp	x2, idmap_pg_dir
++	bl	__enable_mmu
++	ldr	x8, =_cpu_resume
++	br	x8
++SYM_CODE_END(cpu_resume)
++	.ltorg
++	.popsection
++
++/* Placed in normal .text so .idmap.text stays strictly within one 4 KiB page. */
++SYM_CODE_START_LOCAL(exynos9610_cr2_dump)
 +	mov	x20, xzr
 +	mov	x21, xzr
  	movz	x9, #0xff00
  	movk	x9, #0xf9f1, lsl #16
  	ldr	w10, [x9, #4]
-@@ -143,6 +145,73 @@
+@@ -143,19 +158,129 @@
  	movk	w10, #0x5a5a, lsl #16
  	str	w10, [x9, #0xc8]
  	dsb	sy
+-3:
+-	/* enable the MMU early - so we can access sleep_save_stash by va */
+-	adrp	x1, swapper_pg_dir
+-	adrp	x2, idmap_pg_dir
+-	bl	__enable_mmu
+-	ldr	x8, =_cpu_resume
+-	br	x8
+-SYM_CODE_END(cpu_resume)
 +	mov	x21, #1
 +	/* Dump architectural MMU/resume state with MMU OFF (all 64b stores 8-byte aligned) */
 +	movz	x9, #0xfd00
@@ -26,7 +47,7 @@
 +	str	x10, [x9, #0x18]
 +	adrp	x10, swapper_pg_dir
 +	str	w10, [x9, #0x44]
-+	ldr	x11, [x10]
++	ldr	x11, [x10, #0xff8]
 +	str	x11, [x9, #0x28]
 +	adrp	x10, idmap_pg_dir
 +	str	w10, [x9, #0x48]
@@ -43,9 +64,9 @@
 +	adr_l	x10, exynos9610_resume_flags
 +	ldr	w12, [x10]
 +	str	w12, [x9, #0x04]
-+	/* BIT(4): skip installing debug VBAR_EL1 */
++	/* BIT(4): skip installing debug VBAR_EL1 (VA, mapped by TTBR1 once M=1) */
 +	tbnz	w12, #4, .Ldbg_skip_vbar
-+	adr_l	x10, exynos9610_dbg_vbar
++	ldr	x10, =exynos9610_dbg_vbar
 +	msr	vbar_el1, x10
 +	isb
 +.Ldbg_skip_vbar:
@@ -80,13 +101,10 @@
 +	isb
 +.Ldbg_skip_tlb:
 +	dsb	sy
- 3:
- 	/* enable the MMU early - so we can access sleep_save_stash by va */
- 	adrp	x1, swapper_pg_dir
-@@ -151,11 +220,65 @@
- 	ldr	x8, =_cpu_resume
- 	br	x8
- SYM_CODE_END(cpu_resume)
++3:	ret
++SYM_CODE_END(exynos9610_cr2_dump)
+ 	.ltorg
+-	.popsection
 +
 +	.balign 2048
 +SYM_CODE_START_LOCAL(exynos9610_dbg_vbar)
@@ -98,13 +116,8 @@
 +SYM_CODE_END(exynos9610_dbg_vbar)
 +
 +SYM_CODE_START_LOCAL(exynos9610_dbg_exc)
-+	mrs	x10, sctlr_el1
-+	bic	x11, x10, #(1 << 0)
-+	bic	x11, x11, #(1 << 2)
-+	msr	sctlr_el1, x11
-+	isb
-+	movz	x9, #0xfd80
-+	movk	x9, #0xf9f1, lsl #16
++	cbz	x20, 1f
++	add	x9, x20, #0xd80
 +	movz	w11, #0xbeef
 +	movk	w11, #0xdead, lsl #16
 +	str	w11, [x9, #0x00]
@@ -117,7 +130,8 @@
 +	str	x11, [x9, #0x18]
 +	mrs	x11, spsr_el1
 +	str	w11, [x9, #0x20]
-+	str	w10, [x9, #0x24]
++	mrs	x11, sctlr_el1
++	str	w11, [x9, #0x24]
 +	mov	x11, sp
 +	str	w11, [x9, #0x28]
 +	mrs	x11, CurrentEL
@@ -126,8 +140,6 @@
 +1:	wfe
 +	b	1b
 +SYM_CODE_END(exynos9610_dbg_exc)
- 	.ltorg
- 	.popsection
  
  SYM_FUNC_START(_cpu_resume)
 +	cbz	x21, 8f
