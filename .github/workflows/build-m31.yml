@@ -378,6 +378,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v47 PA cross-reference and high-RAM check patch
+        run: |
+          if [ -f los24_612_v47_pa_xref_and_pgtable_check.patch ]; then
+            git apply --check los24_612_v47_pa_xref_and_pgtable_check.patch
+            git apply los24_612_v47_pa_xref_and_pgtable_check.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v47_pa_xref_and_pgtable_check.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
