@@ -1,0 +1,134 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -483,6 +483,72 @@
+ 	ldr	x11, [x11]
+ 	str	x11, [x13, #0x198]
+ .Lv46_nopg:
++	/* v47 M=0 direct reads of pre-SMC PAs stored in 0xf9f1f5d8..0xf9f1f617 -> 0xf9f1f640..0xf9f1f66f */
++	movz	x14, #0x8000, lsl #16
++	movz	x15, #0x000a, lsl #32
++	/* *(pre_pgpa) from 0xf9f1f5e0 -> 0xf9f1f640 */
++	ldr	x10, [x13, #0x1e0]
++	cmp	x10, x14
++	b.lo	.Lv47_s1
++	cmp	x10, x15
++	b.hs	.Lv47_s1
++	tst	x10, #7
++	b.ne	.Lv47_s1
++	ldr	x11, [x10]
++	str	x11, [x13, #0x240]
++.Lv47_s1:
++	/* *(pre_l3pa) from 0xf9f1f5d8 -> 0xf9f1f648 */
++	ldr	x10, [x13, #0x1d8]
++	cmp	x10, x14
++	b.lo	.Lv47_s2
++	cmp	x10, x15
++	b.hs	.Lv47_s2
++	tst	x10, #7
++	b.ne	.Lv47_s2
++	ldr	x11, [x10]
++	str	x11, [x13, #0x248]
++.Lv47_s2:
++	/* *(pre_l1pa) from 0xf9f1f600 -> 0xf9f1f650 */
++	ldr	x10, [x13, #0x200]
++	cmp	x10, x14
++	b.lo	.Lv47_s3
++	cmp	x10, x15
++	b.hs	.Lv47_s3
++	tst	x10, #7
++	b.ne	.Lv47_s3
++	ldr	x11, [x10]
++	str	x11, [x13, #0x250]
++.Lv47_s3:
++	/* *(pre_l2pa) from 0xf9f1f608 -> 0xf9f1f658 */
++	ldr	x10, [x13, #0x208]
++	cmp	x10, x14
++	b.lo	.Lv47_s4
++	cmp	x10, x15
++	b.hs	.Lv47_s4
++	tst	x10, #7
++	b.ne	.Lv47_s4
++	ldr	x11, [x10]
++	str	x11, [x13, #0x258]
++.Lv47_s4:
++	/* *(pre_s0_pa + 0x90 [lr]) from 0xf9f1f610 -> 0xf9f1f660, +0x88 -> 0x268 */
++	ldr	x10, [x13, #0x210]
++	cmp	x10, x14
++	b.lo	.Lv47_s5
++	cmp	x10, x15
++	b.hs	.Lv47_s5
++	tst	x10, #7
++	b.ne	.Lv47_s5
++	ldr	x11, [x10, #0x90]
++	str	x11, [x13, #0x260]
++	ldr	x11, [x10, #0x88]
++	str	x11, [x13, #0x268]
++.Lv47_s5:
++	/* Record M=0 m0_sw_pa and second m0_data_magic read in 0x270..0x27f */
++	adrp	x10, swapper_pg_dir
++	str	x10, [x13, #0x270]
++	adr_l	x10, v46_data_magic
++	ldr	x11, [x10]
++	str	x11, [x13, #0x278]
+ 	str	w0, [x13, #0xb0]
+ 	movz	w10, #0x5a5a
+ 	movk	w10, #0x5a5a, lsl #16
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -814,4 +814,34 @@
+ 					writel((u32)v46_page_pa, bc_base + 0x5e0U);
+ 					writel((u32)(v46_page_pa >> 32), bc_base + 0x5e4U);
++					{
++						u64 __l1pa = (u64)__pa_symbol_nodebug((unsigned long)swapper_pg_dir) + ((__va >> 30) & 0x1ffU) * 8ULL;
++						u64 __l2pa = ((__l1 & 3ULL) == 3ULL) ? ((__l1 & 0x0000fffffffff000ULL) + ((__va >> 21) & 0x1ffU) * 8ULL) : 0ULL;
++						u64 __s0va = (sleep_save_stash && sleep_save_stash[0]) ? (u64)sleep_save_stash[0] : 0ULL;
++						u64 __s0pa = (__s0va >= 0xffffffc080000000ULL && __s0va < 0xffffffc082000000ULL) ? (u64)__pa_symbol_nodebug((unsigned long)__s0va) : 0ULL;
++						u64 __ttbr1, __swpa = (u64)__pa_symbol_nodebug((unsigned long)swapper_pg_dir);
++						u64 __dpa = (u64)__pa_symbol_nodebug((unsigned long)&v46_data_magic);
++						u64 __pv = v46_page_ptr ? READ_ONCE(*v46_page_ptr) : 0ULL;
++						u64 __dv = READ_ONCE(v46_data_magic);
++						unsigned int __m;
++						asm volatile("mrs %0, ttbr1_el1" : "=r"(__ttbr1));
++						for (__m = 0; __m < 32; __m++)
++							writel(0x0U, bc_base + 0x600U + __m * 4U);
++						writel((u32)__l1pa, bc_base + 0x600U);
++						writel((u32)(__l1pa >> 32), bc_base + 0x604U);
++						writel((u32)__l2pa, bc_base + 0x608U);
++						writel((u32)(__l2pa >> 32), bc_base + 0x60cU);
++						writel((u32)__s0pa, bc_base + 0x610U);
++						writel((u32)(__s0pa >> 32), bc_base + 0x614U);
++						writel((u32)__ttbr1, bc_base + 0x618U);
++						writel((u32)(__ttbr1 >> 32), bc_base + 0x61cU);
++						writel((u32)__swpa, bc_base + 0x620U);
++						writel((u32)(__swpa >> 32), bc_base + 0x624U);
++						writel((u32)__dpa, bc_base + 0x628U);
++						writel((u32)(__dpa >> 32), bc_base + 0x62cU);
++						writel((u32)__dv, bc_base + 0x630U);
++						writel((u32)(__dv >> 32), bc_base + 0x634U);
++						writel((u32)__pv, bc_base + 0x638U);
++						writel((u32)(__pv >> 32), bc_base + 0x63cU);
++					}
+ 				}
+ 				if (sleep_save_stash) {
+@@ -1164,3 +1194,21 @@
+ 			readl(bc_base + 0x5dcU), readl(bc_base + 0x5d8U),
+ 			readl(bc_base + 0x5b4U), readl(bc_base + 0x5b0U));
++		pr_info("exynos9610-pm: v47a ttbr1=0x%08x%08x swpa=0x%08x%08x dpa=0x%08x%08x l1pa=0x%08x%08x l2pa=0x%08x%08x s0pa=0x%08x%08x\n",
++			readl(bc_base + 0x61cU), readl(bc_base + 0x618U),
++			readl(bc_base + 0x624U), readl(bc_base + 0x620U),
++			readl(bc_base + 0x62cU), readl(bc_base + 0x628U),
++			readl(bc_base + 0x604U), readl(bc_base + 0x600U),
++			readl(bc_base + 0x60cU), readl(bc_base + 0x608U),
++			readl(bc_base + 0x614U), readl(bc_base + 0x610U));
++		pr_info("exynos9610-pm: v47b pre_d=0x%08x%08x pre_p=0x%08x%08x m0_pgv=0x%08x%08x m0_l3=0x%08x%08x m0_l1=0x%08x%08x m0_l2=0x%08x%08x m0_lr=0x%08x%08x m0_x29=0x%08x%08x m0_sw=0x%08x%08x m0_d2=0x%08x%08x\n",
++			readl(bc_base + 0x634U), readl(bc_base + 0x630U),
++			readl(bc_base + 0x63cU), readl(bc_base + 0x638U),
++			readl(bc_base + 0x644U), readl(bc_base + 0x640U),
++			readl(bc_base + 0x64cU), readl(bc_base + 0x648U),
++			readl(bc_base + 0x654U), readl(bc_base + 0x650U),
++			readl(bc_base + 0x65cU), readl(bc_base + 0x658U),
++			readl(bc_base + 0x664U), readl(bc_base + 0x660U),
++			readl(bc_base + 0x66cU), readl(bc_base + 0x668U),
++			readl(bc_base + 0x674U), readl(bc_base + 0x670U),
++			readl(bc_base + 0x67cU), readl(bc_base + 0x678U));
+ 		pr_info("exynos9610-pm: vbar magic=0x%08x slot=%u esr=0x%08x%08x elr=0x%08x%08x far=0x%08x%08x spsr=0x%08x sctlr=0x%08x sp=0x%08x el=0x%x\n",
