@@ -356,14 +356,14 @@ jobs:
             exit 1
           fi
 
-      - name: Apply v43 BIT17 idmap tracer and force-CPU0 patch
+      - name: Apply v44 slimmed idmap BIT17 tracer and force-CPU0 patch
         run: |
-          if [ -f los24_612_v43_b17_idmap_trace_and_force_cpu0.patch ]; then
-            git apply --check los24_612_v43_b17_idmap_trace_and_force_cpu0.patch
-            git apply los24_612_v43_b17_idmap_trace_and_force_cpu0.patch
+          if [ -f los24_612_v44_slim_idmap_b17_trace_and_cpu0.patch ]; then
+            git apply --check los24_612_v44_slim_idmap_b17_trace_and_cpu0.patch
+            git apply los24_612_v44_slim_idmap_b17_trace_and_cpu0.patch
             git diff --stat
           else
-            echo "ERROR: los24_612_v43_b17_idmap_trace_and_force_cpu0.patch not found in repo root"
+            echo "ERROR: los24_612_v44_slim_idmap_b17_trace_and_cpu0.patch not found in repo root"
             exit 1
           fi
 
