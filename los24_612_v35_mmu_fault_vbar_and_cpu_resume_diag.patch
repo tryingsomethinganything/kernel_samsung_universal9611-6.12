@@ -83,7 +83,7 @@
  3:
  	/* enable the MMU early - so we can access sleep_save_stash by va */
  	adrp	x1, swapper_pg_dir
-@@ -151,11 +220,64 @@
+@@ -151,11 +220,65 @@
  	ldr	x8, =_cpu_resume
  	br	x8
  SYM_CODE_END(cpu_resume)
@@ -99,7 +99,8 @@
 +
 +SYM_CODE_START_LOCAL(exynos9610_dbg_exc)
 +	mrs	x10, sctlr_el1
-+	bic	x11, x10, #5
++	bic	x11, x10, #(1 << 0)
++	bic	x11, x11, #(1 << 2)
 +	msr	sctlr_el1, x11
 +	isb
 +	movz	x9, #0xfd80
