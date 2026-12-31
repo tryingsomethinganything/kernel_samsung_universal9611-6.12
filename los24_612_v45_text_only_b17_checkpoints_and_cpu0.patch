@@ -1,0 +1,124 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -522,7 +522,7 @@
+ 	mov	x26, x20
+ 	br	x23
+ 7:
+-	tbnz	w22, #17, .Lcr_nobc_1
++	tbnz	w22, #17, .Lcr_b17_v45
+ 	cbz	x20, 8f
+ 	movz	w10, #0x5a5a
+ 	movk	w10, #0x5a5a, lsl #16
+@@ -616,7 +616,112 @@
+ 	dsb	sy
+ 7:
+ .Lcr_nobc_4:
++	b	.Lcr_b17_done
+ 
++/* v45 (.text-only, ZERO .idmap.text edits vs v42):
++ *   BIT(17) (0x020000): skip all 5 exynos9610_bc_base accesses
++ *   BIT(18) (0x040000): force x7 = 0 (use sleep_save_stash[0], CPU0 context)
++ *   BITS(19..21) = sel:
++ *     0: full resume (auto-reboot test; halts w12=0x99 if stash or stash[x7] is NULL)
++ *     1 (0x080000): M=1 early dump w12=0x91 (bss_bc, par(bc), par(rf), bss_rf, mpidr)
++ *     4 (0x200000): post-finalise_el2 dump w12=0x94 (x19, x20, par(stash), 0x22222222, mpidr)
++ *     2 (0x100000): pre-cpu_do_resume dump w12=0x92 (stash, s0, stash[x7], x7|(f0<<8), mpidr)
++ *     3 (0x180000): post-cpu_do_resume dump w12=0x93 (lr, stash[x7], x29, eff_x7, 0x44444444)
++ */
++.Lcr_b17_v45:
++	ubfx	w28, w22, #19, #3
++	mrs	x23, mpidr_el1
++	cmp	w28, #1
++	b.ne	.Lcr_b17_no_s1
++	adr_l	x14, exynos9610_bc_base
++	ldr	x13, [x14]
++	at	s1e1r, x20
++	isb
++	mrs	x14, par_el1
++	adr_l	x15, exynos9610_resume_flags
++	ldr	w16, [x15]
++	at	s1e1r, x15
++	isb
++	mrs	x15, par_el1
++	mov	w17, w23
++	movz	w12, #0x91
++	br	x24
++.Lcr_b17_no_s1:
++	mov	x0, x19
++	bl	finalise_el2
++	cmp	w28, #4
++	b.ne	.Lcr_b17_no_s4
++	mov	x13, x19
++	mov	x14, x20
++	adr_l	x15, sleep_save_stash
++	at	s1e1r, x15
++	isb
++	mrs	x15, par_el1
++	movz	w16, #0x2222
++	movk	w16, #0x2222, lsl #16
++	mov	w17, w23
++	movz	w12, #0x94
++	br	x24
++.Lcr_b17_no_s4:
++	mov	x1, x23
++	adr_l	x8, mpidr_hash
++	ldr	x2, [x8, #MPIDR_HASH_MASK]
++	ldp	w3, w4, [x8, #MPIDR_HASH_SHIFTS]
++	ldp	w5, w6, [x8, #(MPIDR_HASH_SHIFTS + 8)]
++	compute_mpidr_hash x7, x3, x4, x5, x6, x1, x2
++	mov	w21, w7
++	tbz	w22, #18, .Lcr_b17_no_f0
++	orr	w21, w21, #0x100
++	mov	x7, xzr
++.Lcr_b17_no_f0:
++	ldr_l	x25, sleep_save_stash
++	mov	x27, xzr
++	mov	x26, xzr
++	cbz	x25, .Lcr_b17_stash_read_done
++	ldr	x27, [x25]
++	ldr	x26, [x25, x7, lsl #3]
++.Lcr_b17_stash_read_done:
++	cbz	x26, .Lcr_b17_dump_s2
++	add	x29, x26, #SLEEP_STACK_DATA_CALLEE_REGS
++	add	x0, x26, #SLEEP_STACK_DATA_SYSTEM_REGS
++	ldr	x2, [x0, #CPU_CTX_SP]
++	mov	sp, x2
++	cmp	w28, #2
++	b.ne	.Lcr_b17_run_resume
++.Lcr_b17_dump_s2:
++	mov	x13, x25
++	mov	x14, x27
++	mov	x15, x26
++	mov	w16, w21
++	mov	w17, w23
++	movz	w12, #0x99
++	cmp	w28, #2
++	b.ne	.Lcr_b17_s2_go
++	movz	w12, #0x92
++.Lcr_b17_s2_go:
++	br	x24
++.Lcr_b17_run_resume:
++	mov	x20, x26
++	mrs	x25, ttbr0_el1
++	mrs	x26, tcr_el1
++	bl	cpu_do_resume
++	cmp	w28, #3
++	b.ne	.Lcr_b17_done
++	ldr	x13, [x29, #8]
++	mov	x14, x20
++	mov	x15, x29
++	mov	w16, w21
++	movz	w17, #0x4444
++	movk	w17, #0x4444, lsl #16
++	movz	w12, #0x93
++	msr	tcr_el1, x26
++	msr	ttbr0_el1, x25
++	dsb	nsh
++	tlbi	vmalle1
++	dsb	nsh
++	isb
++	br	x24
++.Lcr_b17_done:
+ 
+ #if defined(CONFIG_KASAN) && defined(CONFIG_KASAN_STACK)
+ 	mov	x0, sp
