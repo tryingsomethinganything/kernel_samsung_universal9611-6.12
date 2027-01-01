@@ -1,0 +1,214 @@
+diff --git a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -407,6 +407,74 @@
+ static unsigned int deep_resume_flags;
+ static void __iomem *bc_base;
+ static void __iomem *gpa_base;
++static void __iomem *v54_mct_base;
++static void __iomem *v54_gicd_base;
++static void __iomem *v54_gicc_base;
++static void __iomem *v54_fsys_base;
++static void __iomem *v54_ufs_hci_base;
++static void __iomem *v54_ufs_vhci_base;
++static bool deep_v54_snap;
++static bool deep_v54_fsys;
++static bool deep_v54_ufs;
++static bool deep_skip_cpu_pm;
++static bool v54_kp1_armed;
++
++static void exynos9610_v54_snap_slot(u32 off, u32 magic)
++{
++	u64 cntv = 0, ectlr = 0, sctlr = 0;
++
++	if (!bc_base || !READ_ONCE(deep_v54_snap))
++		return;
++	asm volatile("mrs %0, cntvct_el0" : "=r"(cntv));
++	asm volatile("mrs %0, S3_1_c15_c2_1" : "=r"(ectlr));
++	asm volatile("mrs %0, sctlr_el1" : "=r"(sctlr));
++	writel(magic, bc_base + off + 0x00U);
++	writel((u32)cntv, bc_base + off + 0x04U);
++	writel(v54_mct_base ? readl(v54_mct_base + 0x100U) : 0xdead0001U, bc_base + off + 0x08U);
++	writel(v54_mct_base ? readl(v54_mct_base + 0x240U) : 0xdead0001U, bc_base + off + 0x0cU);
++	writel(v54_gicd_base ? readl(v54_gicd_base + 0x000U) : 0xdead0002U, bc_base + off + 0x10U);
++	writel(v54_gicd_base ? readl(v54_gicd_base + 0x100U) : 0xdead0002U, bc_base + off + 0x14U);
++	writel(v54_gicd_base ? readl(v54_gicd_base + 0x114U) : 0xdead0002U, bc_base + off + 0x18U);
++	writel(v54_gicd_base ? readl(v54_gicd_base + 0x120U) : 0xdead0002U, bc_base + off + 0x1cU);
++	writel(v54_gicd_base ? readl(v54_gicd_base + 0x8bcU) : 0xdead0002U, bc_base + off + 0x20U);
++	writel(v54_gicc_base ? readl(v54_gicc_base + 0x000U) : 0xdead0003U, bc_base + off + 0x24U);
++	writel(v54_gicc_base ? readl(v54_gicc_base + 0x004U) : 0xdead0003U, bc_base + off + 0x28U);
++	writel((u32)ectlr, bc_base + off + 0x2cU);
++	writel((u32)sctlr, bc_base + off + 0x30U);
++	writel(pmu_base ? readl(pmu_base + EXYNOS9610_PMU_CONN_REQ) : 0U, bc_base + off + 0x34U);
++	writel((READ_ONCE(deep_v54_fsys) && v54_fsys_base) ? readl(v54_fsys_base + 0x710U) : 0U, bc_base + off + 0x38U);
++	writel((READ_ONCE(deep_v54_ufs) && v54_ufs_hci_base) ? readl(v54_ufs_hci_base + 0x34U) : 0U, bc_base + off + 0x3cU);
++	dsb(sy);
++}
++
++static void exynos9610_v54_snap_extra(void)
++{
++	u64 cntv2 = 0;
++	unsigned int k;
++
++	if (!bc_base || !READ_ONCE(deep_v54_snap))
++		return;
++	for (k = 0; k < 200000U; k++)
++		cpu_relax();
++	asm volatile("mrs %0, cntvct_el0" : "=r"(cntv2));
++	writel(0x56353404U, bc_base + 0x0c0U);
++	writel((u32)cntv2, bc_base + 0x0c4U);
++	writel(v54_mct_base ? readl(v54_mct_base + 0x100U) : 0xdead0001U, bc_base + 0x0c8U);
++	writel(v54_gicd_base ? readl(v54_gicd_base + 0x200U) : 0xdead0002U, bc_base + 0x0ccU);
++	writel(v54_gicd_base ? readl(v54_gicd_base + 0x214U) : 0xdead0002U, bc_base + 0x0d0U);
++	writel(v54_gicd_base ? readl(v54_gicd_base + 0x220U) : 0xdead0002U, bc_base + 0x0d4U);
++	writel(v54_gicd_base ? readl(v54_gicd_base + 0x094U) : 0xdead0002U, bc_base + 0x0d8U);
++	writel(pmu_base ? readl(pmu_base + 0x0200U) : 0U, bc_base + 0x0dcU);
++	writel(pmu_base ? readl(pmu_base + 0x0240U) : 0U, bc_base + 0x0e0U);
++	writel(pmu_base ? readl(pmu_base + 0x0404U) : 0U, bc_base + 0x0e4U);
++	writel(pmu_base ? readl(pmu_base + 0x0038U) : 0U, bc_base + 0x0e8U);
++	writel((READ_ONCE(deep_v54_ufs) && v54_ufs_hci_base) ? readl(v54_ufs_hci_base + 0x20U) : 0U, bc_base + 0x0ecU);
++	writel((READ_ONCE(deep_v54_ufs) && v54_ufs_hci_base) ? readl(v54_ufs_hci_base + 0x24U) : 0U, bc_base + 0x0f0U);
++	writel((READ_ONCE(deep_v54_ufs) && v54_ufs_hci_base) ? readl(v54_ufs_hci_base + 0x30U) : 0U, bc_base + 0x0f4U);
++	writel((READ_ONCE(deep_v54_ufs) && v54_ufs_hci_base) ? readl(v54_ufs_hci_base + 0x50U) : 0U, bc_base + 0x0f8U);
++	writel((READ_ONCE(deep_v54_ufs) && v54_ufs_vhci_base) ? readl(v54_ufs_vhci_base + 0x00U) : 0U, bc_base + 0x0fcU);
++	dsb(sy);
++}
+ static unsigned int deep_wkmask2 = 0xffff00ffU;
+ static unsigned int deep_wkmask3 = 0xffff00ffU;
+ static unsigned int deep_eint_mask = U32_MAX;
+@@ -1104,6 +1172,12 @@
+ 			writel(0x5a5a5a5aU, bc_base + 0xf60U + (idx - 1) * 4U);
+ 		dsb(sy);
+ 	}
++	if (idx == 1 && READ_ONCE(v54_kp1_armed)) {
++		WRITE_ONCE(v54_kp1_armed, false);
++		exynos9610_v54_snap_slot(0x080U, 0x56353403U);
++		if (READ_ONCE(deep_reboot_stage) == 12)
++			emergency_restart();
++	}
+ 	if (idx >= 1 && idx <= 7 &&
+ 	    READ_ONCE(deep_reboot_stage) == (int)(idx + 3))
+ 		emergency_restart();
+@@ -1131,9 +1205,11 @@
+ 		return -EBUSY;
+ 	deep_enter_calls++;
+ 
+-	ret = cpu_pm_enter();
+-	if (ret)
+-		return ret;
++	if (!READ_ONCE(deep_skip_cpu_pm)) {
++		ret = cpu_pm_enter();
++		if (ret)
++			return ret;
++	}
+ 
+ 	WRITE_ONCE(exynos9610_cpu_off_affl1, READ_ONCE(deep_cpu_off_affl1));
+ 	WRITE_ONCE(exynos9610_pre_cpu_off, READ_ONCE(deep_pre_cpu_off));
+@@ -1256,6 +1332,8 @@
+ 					writel(0x0U, bc_base + 0x840U + j * 4U);
+ 				for (j = 0; j < 192; j++)
+ 					writel(0x0U, bc_base + 0x100U + j * 4U);
++				for (j = 0; j < 64; j++)
++					writel(0x0U, bc_base + j * 4U);
+ 				{
+ 					unsigned long __fl;
+ 
+@@ -1440,11 +1518,21 @@
+ 		}
+ 		if (READ_ONCE(deep_test_early_wkup))
+ 			arch_send_call_function_single_ipi(0);
++		if (READ_ONCE(deep_v54_snap)) {
++			WRITE_ONCE(v54_kp1_armed, true);
++			exynos9610_v54_snap_slot(0x000U, 0x56353401U);
++		}
+ 		if (READ_ONCE(deep_use_psci_enter))
+ 			ret = psci_cpu_suspend_enter(READ_ONCE(deep_psci_param));
+ 		else
+ 			ret = cpu_suspend(READ_ONCE(deep_psci_param),
+ 					  exynos9610_pm_finisher);
++		if (READ_ONCE(deep_v54_snap)) {
++			exynos9610_v54_snap_slot(0x040U, 0x56353402U);
++			exynos9610_v54_snap_extra();
++			if (READ_ONCE(deep_reboot_stage) == 11)
++				emergency_restart();
++		}
+ 		if (READ_ONCE(deep_breadcrumb) && bc_base) {
+ 			writel(0xc2010001U, bc_base + 0xf20U);
+ 			writel((u32)ret, bc_base + 0xf10U);
+@@ -1482,7 +1570,8 @@
+ 			emergency_restart();
+ 	}
+ 
+-	cpu_pm_exit();
++	if (!READ_ONCE(deep_skip_cpu_pm))
++		cpu_pm_exit();
+ 	if (READ_ONCE(deep_breadcrumb) && bc_base) {
+ 		writel(0xc2010002U, bc_base + 0xf20U);
+ 		dsb(sy);
+@@ -1585,6 +1674,10 @@
+ module_param(deep_wkmask3, uint, 0644);
+ module_param(deep_eint_mask, uint, 0644);
+ module_param(deep_breadcrumb, bool, 0644);
++module_param(deep_v54_snap, bool, 0644);
++module_param(deep_v54_fsys, bool, 0644);
++module_param(deep_v54_ufs, bool, 0644);
++module_param(deep_skip_cpu_pm, bool, 0644);
+ module_param_named(last_off_cpu, exynos9610_last_off_cpu, uint, 0444);
+ module_param_named(last_off_state, exynos9610_last_off_state, uint, 0444);
+ module_param_named(last_pre_off, exynos9610_last_pre_off, uint, 0444);
+@@ -1646,6 +1739,12 @@
+ 	exynos9610_pm_aux_map(hwacg_aux, ARRAY_SIZE(hwacg_aux));
+ 	gpa_base = ioremap(0x11850000U, 0x1000U);
+ 	bc_base = ioremap(0xf9f1f000U, 0x1000U);
++	v54_mct_base = ioremap(0x10040000U, 0x800U);
++	v54_gicd_base = ioremap(0x12301000U, 0x1000U);
++	v54_gicc_base = ioremap(0x12302000U, 0x1000U);
++	v54_fsys_base = ioremap(0x13410000U, 0x1000U);
++	v54_ufs_hci_base = ioremap(0x13520000U, 0x200U);
++	v54_ufs_vhci_base = ioremap(0x13521100U, 0x200U);
+ 	WRITE_ONCE(exynos9610_bc_base, bc_base);
+ 	if (bc_base) {
+ 		pr_info("exynos9610-pm: prev_bc=0x%08x arm=0x%08x stg=0x%08x kp=0x%08x calls=%u ret=%d wk=0x%08x wk2=0x%08x conn=0x%08x\n",
+@@ -1882,6 +1981,42 @@
+ 			readl(bc_base + 0xd9cU), readl(bc_base + 0xd98U),
+ 			readl(bc_base + 0xda0U), readl(bc_base + 0xda4U),
+ 			readl(bc_base + 0xda8U), readl(bc_base + 0xdacU));
++		pr_info("exynos9610-pm: v54pre mag=0x%08x cntv=0x%08x mct=0x%08x/0x%08x gicd=%08x/%08x/%08x/%08x tgt=%08x gicc=%08x/%08x ectlr=0x%08x sctlr=0x%08x conn=0x%08x iocc=0x%08x hce=0x%08x\n",
++			readl(bc_base + 0x000U), readl(bc_base + 0x004U),
++			readl(bc_base + 0x008U), readl(bc_base + 0x00cU),
++			readl(bc_base + 0x010U), readl(bc_base + 0x014U),
++			readl(bc_base + 0x018U), readl(bc_base + 0x01cU),
++			readl(bc_base + 0x020U), readl(bc_base + 0x024U),
++			readl(bc_base + 0x028U), readl(bc_base + 0x02cU),
++			readl(bc_base + 0x030U), readl(bc_base + 0x034U),
++			readl(bc_base + 0x038U), readl(bc_base + 0x03cU));
++		pr_info("exynos9610-pm: v54post mag=0x%08x cntv=0x%08x mct=0x%08x/0x%08x gicd=%08x/%08x/%08x/%08x tgt=%08x gicc=%08x/%08x ectlr=0x%08x sctlr=0x%08x conn=0x%08x iocc=0x%08x hce=0x%08x\n",
++			readl(bc_base + 0x040U), readl(bc_base + 0x044U),
++			readl(bc_base + 0x048U), readl(bc_base + 0x04cU),
++			readl(bc_base + 0x050U), readl(bc_base + 0x054U),
++			readl(bc_base + 0x058U), readl(bc_base + 0x05cU),
++			readl(bc_base + 0x060U), readl(bc_base + 0x064U),
++			readl(bc_base + 0x068U), readl(bc_base + 0x06cU),
++			readl(bc_base + 0x070U), readl(bc_base + 0x074U),
++			readl(bc_base + 0x078U), readl(bc_base + 0x07cU));
++		pr_info("exynos9610-pm: v54kp1 mag=0x%08x cntv=0x%08x mct=0x%08x/0x%08x gicd=%08x/%08x/%08x/%08x tgt=%08x gicc=%08x/%08x ectlr=0x%08x sctlr=0x%08x conn=0x%08x iocc=0x%08x hce=0x%08x\n",
++			readl(bc_base + 0x080U), readl(bc_base + 0x084U),
++			readl(bc_base + 0x088U), readl(bc_base + 0x08cU),
++			readl(bc_base + 0x090U), readl(bc_base + 0x094U),
++			readl(bc_base + 0x098U), readl(bc_base + 0x09cU),
++			readl(bc_base + 0x0a0U), readl(bc_base + 0x0a4U),
++			readl(bc_base + 0x0a8U), readl(bc_base + 0x0acU),
++			readl(bc_base + 0x0b0U), readl(bc_base + 0x0b4U),
++			readl(bc_base + 0x0b8U), readl(bc_base + 0x0bcU));
++		pr_info("exynos9610-pm: v54ext mag=0x%08x cntv2=0x%08x mct2=0x%08x pend=%08x/%08x/%08x grp5=0x%08x cseq=0x%08x cmif=0x%08x rst=0x%08x cp=0x%08x ufs=%08x/%08x/%08x/%08x/%08x\n",
++			readl(bc_base + 0x0c0U), readl(bc_base + 0x0c4U),
++			readl(bc_base + 0x0c8U), readl(bc_base + 0x0ccU),
++			readl(bc_base + 0x0d0U), readl(bc_base + 0x0d4U),
++			readl(bc_base + 0x0d8U), readl(bc_base + 0x0dcU),
++			readl(bc_base + 0x0e0U), readl(bc_base + 0x0e4U),
++			readl(bc_base + 0x0e8U), readl(bc_base + 0x0ecU),
++			readl(bc_base + 0x0f0U), readl(bc_base + 0x0f4U),
++			readl(bc_base + 0x0f8U), readl(bc_base + 0x0fcU));
+ 		writel(0, bc_base + 0xf04U);
+ 		writel(0, bc_base + 0xf28U);
+ 	}
