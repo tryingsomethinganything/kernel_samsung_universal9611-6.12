@@ -1,0 +1,231 @@
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -18,6 +18,7 @@
+ #include <linux/psci.h>
+ #include <linux/reboot.h>
+ #include <linux/smp.h>
++#include <linux/spinlock.h>
+ #include <linux/suspend.h>
+ #include <linux/syscore_ops.h>
+ 
+@@ -856,6 +857,12 @@
+ 	.resume  = exynos9610_pm_syscore_resume,
+ };
+ 
++static DEFINE_RAW_SPINLOCK(v50_dpm_lock);
++static u32 v50_slot_mask;
++static u32 v50_r_enter;
++static u32 v50_r_exit;
++static u32 v50_slot_ovf;
++
+ void exynos9610_dpm_trace(const char *tag, const char *name)
+ {
+ 	char buf[48];
+@@ -875,6 +882,72 @@
+ 	dsb(sy);
+ }
+ 
++int exynos9610_dpm_enter(const char *tag, const char *name)
++{
++	char buf[48];
++	u32 w[12];
++	unsigned long flags;
++	u32 avail;
++	int slot = -1;
++	unsigned int i;
++
++	if (!READ_ONCE(deep_breadcrumb) || !bc_base)
++		return -1;
++	if (pm_suspend_target_state != PM_SUSPEND_MEM)
++		return -1;
++
++	memset(buf, 0, sizeof(buf));
++	snprintf(buf, sizeof(buf), "%s%s", tag ? tag : "", name ? name : "");
++	memcpy(w, buf, sizeof(w));
++
++	raw_spin_lock_irqsave(&v50_dpm_lock, flags);
++	v50_r_enter++;
++	writel(v50_r_enter, bc_base + 0x840U);
++	avail = (~v50_slot_mask) & 0xffffU;
++	if (avail) {
++		slot = __ffs(avail);
++		v50_slot_mask |= BIT(slot);
++		for (i = 0; i < 12; i++)
++			writel(w[i], bc_base + 0x900U + (u32)slot * 48U + i * 4U);
++	} else {
++		v50_slot_ovf++;
++		writel(v50_slot_ovf, bc_base + 0x848U);
++	}
++	for (i = 0; i < 12; i++)
++		writel(w[i], bc_base + 0xf80U + i * 4U);
++	dsb(sy);
++	raw_spin_unlock_irqrestore(&v50_dpm_lock, flags);
++	return slot;
++}
++
++void exynos9610_dpm_exit(int slot)
++{
++	unsigned long flags;
++	unsigned int i;
++
++	if (slot < 0 || slot >= 16 || !bc_base)
++		return;
++
++	raw_spin_lock_irqsave(&v50_dpm_lock, flags);
++	v50_r_exit++;
++	writel(v50_r_exit, bc_base + 0x844U);
++	for (i = 0; i < 12; i++)
++		writel(0x0U, bc_base + 0x900U + (u32)slot * 48U + i * 4U);
++	v50_slot_mask &= ~BIT(slot);
++	dsb(sy);
++	raw_spin_unlock_irqrestore(&v50_dpm_lock, flags);
++}
++
++void exynos9610_dpm_phase(u32 ph)
++{
++	if (!READ_ONCE(deep_breadcrumb) || !bc_base)
++		return;
++	if (pm_suspend_target_state != PM_SUSPEND_MEM)
++		return;
++	writel(ph, bc_base + 0x84cU);
++	dsb(sy);
++}
++
+ void exynos9610_cr_trace(u32 idx)
+ {
+ 	static const u32 offs[] = {
+@@ -1052,6 +1125,18 @@
+ 					writel(0x0U, bc_base + 0xd00U + j * 4U);
+ 				for (j = 0; j < 64; j++)
+ 					writel(0x0U, bc_base + 0x400U + j * 4U);
++				for (j = 0; j < 240; j++)
++					writel(0x0U, bc_base + 0x840U + j * 4U);
++				{
++					unsigned long __fl;
++
++					raw_spin_lock_irqsave(&v50_dpm_lock, __fl);
++					v50_slot_mask = 0U;
++					v50_r_enter = 0U;
++					v50_r_exit = 0U;
++					v50_slot_ovf = 0U;
++					raw_spin_unlock_irqrestore(&v50_dpm_lock, __fl);
++				}
+ 			}
+ 			{
+ 				u32 __rf = READ_ONCE(deep_resume_flags);
+@@ -1466,6 +1551,32 @@
+ 			}
+ 			pr_info("exynos9610-pm: last_dev=%s\n", dname);
+ 		}
++		{
++			unsigned int s, j, nz;
++			char sname[48];
++			u32 sw[12];
++
++			pr_info("exynos9610-pm: v50dpm ent=%u ext=%u ovf=%u ph=%u\n",
++				readl(bc_base + 0x840U), readl(bc_base + 0x844U),
++				readl(bc_base + 0x848U), readl(bc_base + 0x84cU));
++			for (s = 0; s < 16; s++) {
++				nz = 0;
++				for (j = 0; j < 12; j++) {
++					sw[j] = readl(bc_base + 0x900U + s * 48U + j * 4U);
++					if (sw[j])
++						nz++;
++				}
++				if (!nz)
++					continue;
++				memcpy(sname, sw, sizeof(sname));
++				sname[47] = '\0';
++				for (j = 0; j < 47 && sname[j]; j++) {
++					if (sname[j] < 32 || sname[j] > 126)
++						sname[j] = '.';
++				}
++				pr_info("exynos9610-pm: v50dpm[%u]=%s\n", s, sname);
++			}
++		}
+ 		pr_info("exynos9610-pm: pre2 cseq=0x%x cmif=0x%x l2=0x%x/0x%x wk=0x%x/0x%x flt1=0x%08x pend1=0x%08x scseq=0x%x scmif=0x%x cr=%d%d%d%d%d%d%d%d%d%d mode=0x%x\n",
+ 			readl(bc_base + 0xe00U), readl(bc_base + 0xe04U),
+ 			readl(bc_base + 0xe08U), readl(bc_base + 0xe0cU),
+--- a/kernel-6.12/drivers/base/power/main.c
++++ b/kernel-6.12/drivers/base/power/main.c
+@@ -44,8 +44,14 @@
+ 
+ #ifdef CONFIG_EXYNOS9610_PM
+ extern void exynos9610_dpm_trace(const char *tag, const char *name);
++extern int exynos9610_dpm_enter(const char *tag, const char *name);
++extern void exynos9610_dpm_exit(int slot);
++extern void exynos9610_dpm_phase(u32 ph);
+ #else
+ static inline void exynos9610_dpm_trace(const char *tag, const char *name) {}
++static inline int exynos9610_dpm_enter(const char *tag, const char *name) { return -1; }
++static inline void exynos9610_dpm_exit(int slot) {}
++static inline void exynos9610_dpm_phase(u32 ph) {}
+ #endif
+ 
+ typedef int (*pm_callback_t)(struct device *);
+@@ -1002,9 +1008,14 @@
+ 	}
+ 
+  End:
+-	if (callback && state.event == PM_EVENT_RESUME)
+-		exynos9610_dpm_trace("R:", dev_name(dev));
+-	error = dpm_run_callback(callback, dev, state, info);
++	{
++		int _v50_slot = -1;
++
++		if (callback && state.event == PM_EVENT_RESUME)
++			_v50_slot = exynos9610_dpm_enter("R:", dev_name(dev));
++		error = dpm_run_callback(callback, dev, state, info);
++		exynos9610_dpm_exit(_v50_slot);
++	}
+ 
+ 	device_unlock(dev);
+ 	dpm_watchdog_clear(&wd);
+@@ -1043,6 +1054,8 @@
+ 
+ 	trace_suspend_resume(TPS("dpm_resume"), state.event, true);
+ 	might_sleep();
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_dpm_phase(1U);
+ 
+ 	pm_transition = state;
+ 	async_error = 0;
+@@ -1075,15 +1088,23 @@
+ 	}
+ 	secdbg_base_built_set_suspend_device(NULL, NULL);
+ 	mutex_unlock(&dpm_list_mtx);
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_dpm_phase(2U);
+ 	async_synchronize_full();
+ 	dpm_show_time(starttime, state, 0, NULL);
+ 	if (async_error)
+ 		dpm_save_failed_step(SUSPEND_RESUME);
+ 
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_dpm_phase(3U);
+ 	exynos9610_dpm_trace("@", "cpufreq");
+ 	cpufreq_resume();
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_dpm_phase(4U);
+ 	exynos9610_dpm_trace("@", "devfreq");
+ 	devfreq_resume();
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_dpm_phase(5U);
+ 	trace_suspend_resume(TPS("dpm_resume"), state.event, false);
+ }
+ 
+@@ -1122,10 +1143,13 @@
+ 	}
+ 
+ 	if (callback) {
++		int _v50_slot = -1;
++
+ 		if (state.event == PM_EVENT_RESUME)
+-			exynos9610_dpm_trace("C:", dev_name(dev));
++			_v50_slot = exynos9610_dpm_enter("C:", dev_name(dev));
+ 		pm_dev_dbg(dev, state, info);
+ 		callback(dev);
++		exynos9610_dpm_exit(_v50_slot);
+ 	}
+ 
+ 	device_unlock(dev);
