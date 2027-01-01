@@ -477,6 +477,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v55 cpuclk suspend floor and pmucal_lpm_init patch
+        run: |
+          if [ -f los24_612_v55_cpuclk_floor_and_lpm_init.patch ]; then
+            git apply --check los24_612_v55_cpuclk_floor_and_lpm_init.patch
+            git apply los24_612_v55_cpuclk_floor_and_lpm_init.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v55_cpuclk_floor_and_lpm_init.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
