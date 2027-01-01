@@ -1,0 +1,551 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -549,267 +549,5 @@
+ 	adr_l	x10, v46_data_magic
+ 	ldr	x11, [x10]
+ 	str	x11, [x13, #0x278]
+-	/* v48: >4GB pass-1/pass-2 latch + PMU RST_STAT/INFORM + PA eq_mask
+-	 * Clobbers: x9, x10, x11, x12, x14, x15, x16, x17. Preserves: x0, x13, x18..x30.
+-	 * Uses bc_base+0x700..0x83f (x13+0x300..0x43f).
+-	 */
+-	ldr	x10, [x13, #0x300]
+-	ldr	x11, [x13, #0x308]
+-	ldr	x12, [x13, #0x310]
+-	and	x14, x10, x11
+-	and	x15, x11, x12
+-	and	x16, x10, x12
+-	orr	x9, x14, x15
+-	orr	x9, x9, x16
+-	movz	x14, #0x8000, lsl #16
+-	movz	x15, #0x000a, lsl #32
+-	cmp	x9, x14
+-	b.lo	.Lv48_nohi
+-	cmp	x9, x15
+-	b.hs	.Lv48_nohi
+-	tst	x9, #0xfff
+-	b.ne	.Lv48_nohi
+-	ldr	x10, [x9]
+-	movz	x11, #0x4749
+-	movk	x11, #0x4d41, lsl #16
+-	movk	x11, #0x385f, lsl #32
+-	movk	x11, #0x5634, lsl #48
+-	cmp	x10, x11
+-	b.ne	.Lv48_nohi
+-	movz	w10, #0x55aa
+-	movk	w10, #0x55aa, lsl #16
+-	str	w10, [x13, #0x324]
+-	ldr	x16, [x9, #0x08]
+-	add	x16, x16, #1
+-	str	x16, [x9, #0x08]
+-	str	w16, [x13, #0x320]
+-	b	.Lv48_hi_ok
+-.Lv48_nohi:
+-	movz	w10, #0xbeef
+-	movk	w10, #0xdead, lsl #16
+-	str	w10, [x13, #0x324]
+-	mov	x9, xzr
+-	ldr	w16, [x13, #0x320]
+-	add	w16, w16, #1
+-	str	w16, [x13, #0x320]
+-.Lv48_hi_ok:
+-	cmp	w16, #1
+-	b.ne	.Lv48_chk_p2
+-	add	x17, x13, #0x340
+-	movz	w10, #0x3831
+-	movk	w10, #0x5634, lsl #16
+-	b	.Lv48_do_latch
+-.Lv48_chk_p2:
+-	cmp	w16, #2
+-	b.ne	.Lv48_done
+-	add	x17, x13, #0x3c0
+-	movz	w10, #0x3832
+-	movk	w10, #0x5634, lsl #16
+-.Lv48_do_latch:
+-	str	w10, [x17, #0x00]
+-	str	w16, [x17, #0x3c]
+-	movz	x14, #0x0000
+-	movk	x14, #0x1186, lsl #16
+-	ldr	w10, [x14, #0x200]
+-	str	w10, [x17, #0x10]
+-	ldr	w10, [x14, #0x204]
+-	str	w10, [x17, #0x14]
+-	ldr	w10, [x14, #0x240]
+-	str	w10, [x17, #0x18]
+-	ldr	w10, [x14, #0x404]
+-	str	w10, [x17, #0x1c]
+-	ldr	w10, [x14, #0x600]
+-	str	w10, [x17, #0x20]
+-	ldr	w10, [x14, #0x800]
+-	str	w10, [x17, #0x24]
+-	ldr	w10, [x14, #0x804]
+-	str	w10, [x17, #0x28]
+-	ldr	w10, [x14, #0x810]
+-	str	w10, [x17, #0x2c]
+-	mrs	x10, mpidr_el1
+-	str	w10, [x17, #0x30]
+-	mrs	x10, midr_el1
+-	str	w10, [x17, #0x34]
+-	mrs	x10, sctlr_el1
+-	str	w10, [x17, #0x38]
+-	mov	w14, wzr
+-	mov	w15, wzr
+-	/* Bit 0: v46_data_magic */
+-	adr_l	x10, v46_data_magic
+-	ldr	x11, [x10]
+-	str	x11, [x17, #0x40]
+-	cbz	x11, 1f
+-	orr	w15, w15, #(1 << 0)
+-1:	movz	x12, #0x5678
+-	movk	x12, #0xdead, lsl #16
+-	movk	x12, #0x1234, lsl #32
+-	movk	x12, #0xa5a5, lsl #48
+-	cmp	x11, x12
+-	b.ne	2f
+-	orr	w14, w14, #(1 << 0)
+-2:	/* Bit 1: v46_page_pa */
+-	adr_l	x10, v46_page_pa
+-	ldr	x11, [x10]
+-	str	x11, [x17, #0x48]
+-	cbz	x11, 3f
+-	orr	w15, w15, #(1 << 1)
+-3:	cbz	x9, 4f
+-	ldr	x12, [x9, #0x18]
+-	cmp	x11, x12
+-	b.ne	4f
+-	orr	w14, w14, #(1 << 1)
+-4:	/* Bit 2: v46_bss_page[0] */
+-	adr_l	x10, v46_bss_page
+-	ldr	x11, [x10]
+-	str	x11, [x17, #0x50]
+-	cbz	x11, 5f
+-	orr	w15, w15, #(1 << 2)
+-5:	movz	x12, #0x8765
+-	movk	x12, #0xbeef, lsl #16
+-	movk	x12, #0x4321, lsl #32
+-	movk	x12, #0xb6b6, lsl #48
+-	cmp	x11, x12
+-	b.ne	6f
+-	orr	w14, w14, #(1 << 2)
+-6:	/* Bit 3: exynos9610_bc_base, Bit 4: exynos9610_resume_flags */
+-	adr_l	x10, exynos9610_bc_base
+-	ldr	x11, [x10]
+-	mov	w12, wzr
+-	cbz	x11, 7f
+-	orr	w15, w15, #(1 << 3)
+-	mov	w12, #1
+-	cbz	x9, 7f
+-	ldr	x10, [x9, #0x78]
+-	cmp	x11, x10
+-	b.ne	7f
+-	orr	w14, w14, #(1 << 3)
+-7:	adr_l	x10, exynos9610_resume_flags
+-	ldr	w11, [x10]
+-	str	w12, [x17, #0x78]
+-	str	w11, [x17, #0x7c]
+-	cbz	w11, 8f
+-	orr	w15, w15, #(1 << 4)
+-8:	cbz	x9, 9f
+-	ldr	x12, [x9, #0x28]
+-	cmp	x11, x12
+-	b.ne	9f
+-	orr	w14, w14, #(1 << 4)
+-9:	cbz	x9, .Lv48_store_masks
+-	/* Bit 5: GFP_DMA32 (<4GB outside Image) */
+-	ldr	x10, [x9, #0x30]
+-	movz	x11, #0x8000, lsl #16
+-	cmp	x10, x11
+-	b.lo	10f
+-	movz	x11, #0x0001, lsl #32
+-	cmp	x10, x11
+-	b.hs	10f
+-	tst	x10, #0xfff
+-	b.ne	10f
+-	ldr	x11, [x10]
+-	str	x11, [x17, #0x58]
+-	cbz	x11, 10f
+-	orr	w15, w15, #(1 << 5)
+-	ldr	x12, [x9, #0x38]
+-	cmp	x11, x12
+-	b.ne	10f
+-	orr	w14, w14, #(1 << 5)
+-10:	/* Bit 6: >4GB control page *(pre_pgpa) */
+-	ldr	x10, [x9, #0x18]
+-	movz	x11, #0x8000, lsl #16
+-	cmp	x10, x11
+-	b.lo	11f
+-	movz	x11, #0x000a, lsl #32
+-	cmp	x10, x11
+-	b.hs	11f
+-	tst	x10, #0xfff
+-	b.ne	11f
+-	ldr	x11, [x10]
+-	str	x11, [x17, #0x60]
+-	cbz	x11, 11f
+-	orr	w15, w15, #(1 << 6)
+-	ldr	x12, [x9, #0x40]
+-	cmp	x11, x12
+-	b.ne	11f
+-	orr	w14, w14, #(1 << 6)
+-11:	/* Bit 7: s0[0x90] (lr) */
+-	ldr	x10, [x9, #0x48]
+-	movz	x11, #0x8000, lsl #16
+-	cmp	x10, x11
+-	b.lo	12f
+-	movz	x11, #0x000a, lsl #32
+-	cmp	x10, x11
+-	b.hs	12f
+-	tst	x10, #7
+-	b.ne	12f
+-	ldr	x11, [x10, #0x90]
+-	cbz	x11, 12f
+-	orr	w15, w15, #(1 << 7)
+-	ldr	x12, [x9, #0x50]
+-	cmp	x11, x12
+-	b.ne	12f
+-	orr	w14, w14, #(1 << 7)
+-12:	/* Bit 8: l1 (swapper_pg_dir entry) */
+-	ldr	x10, [x9, #0x58]
+-	movz	x11, #0x8000, lsl #16
+-	cmp	x10, x11
+-	b.lo	13f
+-	movz	x11, #0x000a, lsl #32
+-	cmp	x10, x11
+-	b.hs	13f
+-	tst	x10, #7
+-	b.ne	13f
+-	ldr	x11, [x10]
+-	str	x11, [x17, #0x68]
+-	cbz	x11, 13f
+-	orr	w15, w15, #(1 << 8)
+-	ldr	x12, [x9, #0x60]
+-	cmp	x11, x12
+-	b.ne	13f
+-	orr	w14, w14, #(1 << 8)
+-13:	/* Bit 9: l2 (bc_base L2 PTE) */
+-	ldr	x10, [x9, #0x68]
+-	movz	x11, #0x8000, lsl #16
+-	cmp	x10, x11
+-	b.lo	.Lv48_store_masks
+-	movz	x11, #0x000a, lsl #32
+-	cmp	x10, x11
+-	b.hs	.Lv48_store_masks
+-	tst	x10, #7
+-	b.ne	.Lv48_store_masks
+-	ldr	x11, [x10]
+-	str	x11, [x17, #0x70]
+-	cbz	x11, .Lv48_store_masks
+-	orr	w15, w15, #(1 << 9)
+-	ldr	x12, [x9, #0x70]
+-	cmp	x11, x12
+-	b.ne	.Lv48_store_masks
+-	orr	w14, w14, #(1 << 9)
+-.Lv48_store_masks:
+-	and	w14, w14, #0xffff
+-	orr	w10, w14, w14, lsl #16
+-	str	w10, [x17, #0x04]
+-	mvn	w11, w14
+-	and	w11, w11, #0xffff
+-	orr	w11, w11, w11, lsl #16
+-	str	w11, [x17, #0x08]
+-	and	w15, w15, #0xffff
+-	orr	w12, w15, w15, lsl #16
+-	str	w12, [x17, #0x0c]
+-	cbz	x9, .Lv48_done
+-	cmp	w16, #1
+-	b.ne	14f
+-	add	x10, x9, #0x100
+-	b	15f
+-14:	add	x10, x9, #0x180
+-15:	mov	w11, #16
+-16:	ldr	x12, [x17], #8
+-	str	x12, [x10], #8
+-	subs	w11, w11, #1
+-	b.ne	16b
+-.Lv48_done:
+-	str	w0, [x13, #0xb0]
+-	movz	w10, #0x5a5a
+-	movk	w10, #0x5a5a, lsl #16
+-	str	w10, [x13, #0xa8]
+-	dsb	sy
++	b	exynos9610_v48_latch
+ 3:	ret
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -85,4 +85,277 @@
+ static u64 *v48_hi_ptr;
+ static u64 *v48_dma32_ptr;
+ 
++asm(
++	".pushsection .text,\"ax\",@progbits\n"
++	".globl exynos9610_v48_latch\n"
++	".type exynos9610_v48_latch, %function\n"
++	".balign 4\n"
++	"exynos9610_v48_latch:\n"
++	"\tldr\tx10, [x13, #0x300]\n"
++	"\tldr\tx11, [x13, #0x308]\n"
++	"\tldr\tx12, [x13, #0x310]\n"
++	"\tand\tx14, x10, x11\n"
++	"\tand\tx15, x11, x12\n"
++	"\tand\tx16, x10, x12\n"
++	"\torr\tx9, x14, x15\n"
++	"\torr\tx9, x9, x16\n"
++	"\tmovz\tx14, #0x8000, lsl #16\n"
++	"\tmovz\tx15, #0x000a, lsl #32\n"
++	"\tcmp\tx9, x14\n"
++	"\tb.lo\t.Lv48_nohi\n"
++	"\tcmp\tx9, x15\n"
++	"\tb.hs\t.Lv48_nohi\n"
++	"\ttst\tx9, #0xfff\n"
++	"\tb.ne\t.Lv48_nohi\n"
++	"\tldr\tx10, [x9]\n"
++	"\tmovz\tx11, #0x4749\n"
++	"\tmovk\tx11, #0x4d41, lsl #16\n"
++	"\tmovk\tx11, #0x385f, lsl #32\n"
++	"\tmovk\tx11, #0x5634, lsl #48\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.ne\t.Lv48_nohi\n"
++	"\tmovz\tw10, #0x55aa\n"
++	"\tmovk\tw10, #0x55aa, lsl #16\n"
++	"\tstr\tw10, [x13, #0x324]\n"
++	"\tldr\tx16, [x9, #0x08]\n"
++	"\tadd\tx16, x16, #1\n"
++	"\tstr\tx16, [x9, #0x08]\n"
++	"\tstr\tw16, [x13, #0x320]\n"
++	"\tb\t.Lv48_hi_ok\n"
++	".Lv48_nohi:\n"
++	"\tmovz\tw10, #0xbeef\n"
++	"\tmovk\tw10, #0xdead, lsl #16\n"
++	"\tstr\tw10, [x13, #0x324]\n"
++	"\tmov\tx9, xzr\n"
++	"\tldr\tw16, [x13, #0x320]\n"
++	"\tadd\tw16, w16, #1\n"
++	"\tstr\tw16, [x13, #0x320]\n"
++	".Lv48_hi_ok:\n"
++	"\tcmp\tw16, #1\n"
++	"\tb.ne\t.Lv48_chk_p2\n"
++	"\tadd\tx17, x13, #0x340\n"
++	"\tmovz\tw10, #0x3831\n"
++	"\tmovk\tw10, #0x5634, lsl #16\n"
++	"\tb\t.Lv48_do_latch\n"
++	".Lv48_chk_p2:\n"
++	"\tcmp\tw16, #2\n"
++	"\tb.ne\t.Lv48_done\n"
++	"\tadd\tx17, x13, #0x3c0\n"
++	"\tmovz\tw10, #0x3832\n"
++	"\tmovk\tw10, #0x5634, lsl #16\n"
++	".Lv48_do_latch:\n"
++	"\tstr\tw10, [x17, #0x00]\n"
++	"\tstr\tw16, [x17, #0x3c]\n"
++	"\tmovz\tx14, #0x0000\n"
++	"\tmovk\tx14, #0x1186, lsl #16\n"
++	"\tldr\tw10, [x14, #0x200]\n"
++	"\tstr\tw10, [x17, #0x10]\n"
++	"\tldr\tw10, [x14, #0x204]\n"
++	"\tstr\tw10, [x17, #0x14]\n"
++	"\tldr\tw10, [x14, #0x240]\n"
++	"\tstr\tw10, [x17, #0x18]\n"
++	"\tldr\tw10, [x14, #0x404]\n"
++	"\tstr\tw10, [x17, #0x1c]\n"
++	"\tldr\tw10, [x14, #0x600]\n"
++	"\tstr\tw10, [x17, #0x20]\n"
++	"\tldr\tw10, [x14, #0x800]\n"
++	"\tstr\tw10, [x17, #0x24]\n"
++	"\tldr\tw10, [x14, #0x804]\n"
++	"\tstr\tw10, [x17, #0x28]\n"
++	"\tldr\tw10, [x14, #0x810]\n"
++	"\tstr\tw10, [x17, #0x2c]\n"
++	"\tmrs\tx10, mpidr_el1\n"
++	"\tstr\tw10, [x17, #0x30]\n"
++	"\tmrs\tx10, midr_el1\n"
++	"\tstr\tw10, [x17, #0x34]\n"
++	"\tmrs\tx10, sctlr_el1\n"
++	"\tstr\tw10, [x17, #0x38]\n"
++	"\tmov\tw14, wzr\n"
++	"\tmov\tw15, wzr\n"
++	"\tadrp\tx10, v46_data_magic\n"
++	"\tadd\tx10, x10, :lo12:v46_data_magic\n"
++	"\tldr\tx11, [x10]\n"
++	"\tstr\tx11, [x17, #0x40]\n"
++	"\tcbz\tx11, 1f\n"
++	"\torr\tw15, w15, #(1 << 0)\n"
++	"1:\tmovz\tx12, #0x5678\n"
++	"\tmovk\tx12, #0xdead, lsl #16\n"
++	"\tmovk\tx12, #0x1234, lsl #32\n"
++	"\tmovk\tx12, #0xa5a5, lsl #48\n"
++	"\tcmp\tx11, x12\n"
++	"\tb.ne\t2f\n"
++	"\torr\tw14, w14, #(1 << 0)\n"
++	"2:\t/* Bit 1: v46_page_pa */\n"
++	"\tadrp\tx10, v46_page_pa\n"
++	"\tadd\tx10, x10, :lo12:v46_page_pa\n"
++	"\tldr\tx11, [x10]\n"
++	"\tstr\tx11, [x17, #0x48]\n"
++	"\tcbz\tx11, 3f\n"
++	"\torr\tw15, w15, #(1 << 1)\n"
++	"3:\tcbz\tx9, 4f\n"
++	"\tldr\tx12, [x9, #0x18]\n"
++	"\tcmp\tx11, x12\n"
++	"\tb.ne\t4f\n"
++	"\torr\tw14, w14, #(1 << 1)\n"
++	"4:\t/* Bit 2: v46_bss_page[0] */\n"
++	"\tadrp\tx10, v46_bss_page\n"
++	"\tadd\tx10, x10, :lo12:v46_bss_page\n"
++	"\tldr\tx11, [x10]\n"
++	"\tstr\tx11, [x17, #0x50]\n"
++	"\tcbz\tx11, 5f\n"
++	"\torr\tw15, w15, #(1 << 2)\n"
++	"5:\tmovz\tx12, #0x8765\n"
++	"\tmovk\tx12, #0xbeef, lsl #16\n"
++	"\tmovk\tx12, #0x4321, lsl #32\n"
++	"\tmovk\tx12, #0xb6b6, lsl #48\n"
++	"\tcmp\tx11, x12\n"
++	"\tb.ne\t6f\n"
++	"\torr\tw14, w14, #(1 << 2)\n"
++	"6:\t/* Bit 3: exynos9610_bc_base, Bit 4: exynos9610_resume_flags */\n"
++	"\tadrp\tx10, exynos9610_bc_base\n"
++	"\tadd\tx10, x10, :lo12:exynos9610_bc_base\n"
++	"\tldr\tx11, [x10]\n"
++	"\tmov\tw12, wzr\n"
++	"\tcbz\tx11, 7f\n"
++	"\torr\tw15, w15, #(1 << 3)\n"
++	"\tmov\tw12, #1\n"
++	"\tcbz\tx9, 7f\n"
++	"\tldr\tx10, [x9, #0x78]\n"
++	"\tcmp\tx11, x10\n"
++	"\tb.ne\t7f\n"
++	"\torr\tw14, w14, #(1 << 3)\n"
++	"7:\tadrp\tx10, exynos9610_resume_flags\n"
++	"\tadd\tx10, x10, :lo12:exynos9610_resume_flags\n"
++	"\tldr\tw11, [x10]\n"
++	"\tstr\tw12, [x17, #0x78]\n"
++	"\tstr\tw11, [x17, #0x7c]\n"
++	"\tcbz\tw11, 8f\n"
++	"\torr\tw15, w15, #(1 << 4)\n"
++	"8:\tcbz\tx9, 9f\n"
++	"\tldr\tx12, [x9, #0x28]\n"
++	"\tcmp\tx11, x12\n"
++	"\tb.ne\t9f\n"
++	"\torr\tw14, w14, #(1 << 4)\n"
++	"9:\tcbz\tx9, .Lv48_store_masks\n"
++	"\tldr\tx10, [x9, #0x30]\n"
++	"\tmovz\tx11, #0x8000, lsl #16\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.lo\t10f\n"
++	"\tmovz\tx11, #0x0001, lsl #32\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.hs\t10f\n"
++	"\ttst\tx10, #0xfff\n"
++	"\tb.ne\t10f\n"
++	"\tldr\tx11, [x10]\n"
++	"\tstr\tx11, [x17, #0x58]\n"
++	"\tcbz\tx11, 10f\n"
++	"\torr\tw15, w15, #(1 << 5)\n"
++	"\tldr\tx12, [x9, #0x38]\n"
++	"\tcmp\tx11, x12\n"
++	"\tb.ne\t10f\n"
++	"\torr\tw14, w14, #(1 << 5)\n"
++	"10:\t/* Bit 6: >4GB control page *(pre_pgpa) */\n"
++	"\tldr\tx10, [x9, #0x18]\n"
++	"\tmovz\tx11, #0x8000, lsl #16\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.lo\t11f\n"
++	"\tmovz\tx11, #0x000a, lsl #32\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.hs\t11f\n"
++	"\ttst\tx10, #0xfff\n"
++	"\tb.ne\t11f\n"
++	"\tldr\tx11, [x10]\n"
++	"\tstr\tx11, [x17, #0x60]\n"
++	"\tcbz\tx11, 11f\n"
++	"\torr\tw15, w15, #(1 << 6)\n"
++	"\tldr\tx12, [x9, #0x40]\n"
++	"\tcmp\tx11, x12\n"
++	"\tb.ne\t11f\n"
++	"\torr\tw14, w14, #(1 << 6)\n"
++	"11:\t/* Bit 7: s0[0x90] (lr) */\n"
++	"\tldr\tx10, [x9, #0x48]\n"
++	"\tmovz\tx11, #0x8000, lsl #16\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.lo\t12f\n"
++	"\tmovz\tx11, #0x000a, lsl #32\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.hs\t12f\n"
++	"\ttst\tx10, #7\n"
++	"\tb.ne\t12f\n"
++	"\tldr\tx11, [x10, #0x90]\n"
++	"\tcbz\tx11, 12f\n"
++	"\torr\tw15, w15, #(1 << 7)\n"
++	"\tldr\tx12, [x9, #0x50]\n"
++	"\tcmp\tx11, x12\n"
++	"\tb.ne\t12f\n"
++	"\torr\tw14, w14, #(1 << 7)\n"
++	"12:\t/* Bit 8: l1 (swapper_pg_dir entry) */\n"
++	"\tldr\tx10, [x9, #0x58]\n"
++	"\tmovz\tx11, #0x8000, lsl #16\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.lo\t13f\n"
++	"\tmovz\tx11, #0x000a, lsl #32\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.hs\t13f\n"
++	"\ttst\tx10, #7\n"
++	"\tb.ne\t13f\n"
++	"\tldr\tx11, [x10]\n"
++	"\tstr\tx11, [x17, #0x68]\n"
++	"\tcbz\tx11, 13f\n"
++	"\torr\tw15, w15, #(1 << 8)\n"
++	"\tldr\tx12, [x9, #0x60]\n"
++	"\tcmp\tx11, x12\n"
++	"\tb.ne\t13f\n"
++	"\torr\tw14, w14, #(1 << 8)\n"
++	"13:\t/* Bit 9: l2 (bc_base L2 PTE) */\n"
++	"\tldr\tx10, [x9, #0x68]\n"
++	"\tmovz\tx11, #0x8000, lsl #16\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.lo\t.Lv48_store_masks\n"
++	"\tmovz\tx11, #0x000a, lsl #32\n"
++	"\tcmp\tx10, x11\n"
++	"\tb.hs\t.Lv48_store_masks\n"
++	"\ttst\tx10, #7\n"
++	"\tb.ne\t.Lv48_store_masks\n"
++	"\tldr\tx11, [x10]\n"
++	"\tstr\tx11, [x17, #0x70]\n"
++	"\tcbz\tx11, .Lv48_store_masks\n"
++	"\torr\tw15, w15, #(1 << 9)\n"
++	"\tldr\tx12, [x9, #0x70]\n"
++	"\tcmp\tx11, x12\n"
++	"\tb.ne\t.Lv48_store_masks\n"
++	"\torr\tw14, w14, #(1 << 9)\n"
++	".Lv48_store_masks:\n"
++	"\tand\tw14, w14, #0xffff\n"
++	"\torr\tw10, w14, w14, lsl #16\n"
++	"\tstr\tw10, [x17, #0x04]\n"
++	"\tmvn\tw11, w14\n"
++	"\tand\tw11, w11, #0xffff\n"
++	"\torr\tw11, w11, w11, lsl #16\n"
++	"\tstr\tw11, [x17, #0x08]\n"
++	"\tand\tw15, w15, #0xffff\n"
++	"\torr\tw12, w15, w15, lsl #16\n"
++	"\tstr\tw12, [x17, #0x0c]\n"
++	"\tcbz\tx9, .Lv48_done\n"
++	"\tcmp\tw16, #1\n"
++	"\tb.ne\t14f\n"
++	"\tadd\tx10, x9, #0x100\n"
++	"\tb\t15f\n"
++	"14:\tadd\tx10, x9, #0x180\n"
++	"15:\tmov\tw11, #16\n"
++	"16:\tldr\tx12, [x17], #8\n"
++	"\tstr\tx12, [x10], #8\n"
++	"\tsubs\tw11, w11, #1\n"
++	"\tb.ne\t16b\n"
++	".Lv48_done:\n"
++	"\tstr\tw0, [x13, #0xb0]\n"
++	"\tmovz\tw10, #0x5a5a\n"
++	"\tmovk\tw10, #0x5a5a, lsl #16\n"
++	"\tstr\tw10, [x13, #0xa8]\n"
++	"\tdsb\tsy\n"
++	"\tret\n"
++	".size exynos9610_v48_latch, .-exynos9610_v48_latch\n"
++	".popsection\n"
++);
++
+ static void v40_civac_range(const void *p, unsigned int sz)
