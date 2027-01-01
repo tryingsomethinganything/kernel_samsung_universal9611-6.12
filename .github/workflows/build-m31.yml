@@ -389,6 +389,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v48 pass-1/pass-2 latch and PA sweep patch
+        run: |
+          if [ -f los24_612_v48_pass_latch_and_pa_sweep.patch ]; then
+            git apply --check los24_612_v48_pass_latch_and_pa_sweep.patch
+            git apply los24_612_v48_pass_latch_and_pa_sweep.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v48_pass_latch_and_pa_sweep.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
