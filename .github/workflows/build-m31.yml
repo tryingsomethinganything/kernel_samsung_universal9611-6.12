@@ -466,6 +466,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v54 post-wake X-ray patch
+        run: |
+          if [ -f los24_612_v54_postwake_xray.patch ]; then
+            git apply --check los24_612_v54_postwake_xray.patch
+            git apply los24_612_v54_postwake_xray.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v54_postwake_xray.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
