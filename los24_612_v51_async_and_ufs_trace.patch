@@ -1,0 +1,621 @@
+diff --git a/kernel-6.12/drivers/base/power/main.c b/kernel-6.12/drivers/base/power/main.c
+--- a/kernel-6.12/drivers/base/power/main.c	2027-01-01 16:59:41.361479132 +0530
++++ b/kernel-6.12/drivers/base/power/main.c	2027-01-01 17:00:47.851085479 +0530
+@@ -47,11 +47,23 @@
+ extern int exynos9610_dpm_enter(const char *tag, const char *name);
+ extern void exynos9610_dpm_exit(int slot);
+ extern void exynos9610_dpm_phase(u32 ph);
++extern void exynos9610_aux_trace(u32 off, u32 val);
++extern void exynos9610_aux_inc(u32 off);
++extern void exynos9610_aux_or(u32 off, u32 bit);
++extern int exynos9610_async_enter(const char *name);
++extern void exynos9610_async_stage(int slot, char ch);
++extern void exynos9610_async_exit(int slot);
+ #else
+ static inline void exynos9610_dpm_trace(const char *tag, const char *name) {}
+ static inline int exynos9610_dpm_enter(const char *tag, const char *name) { return -1; }
+ static inline void exynos9610_dpm_exit(int slot) {}
+ static inline void exynos9610_dpm_phase(u32 ph) {}
++static inline void exynos9610_aux_trace(u32 off, u32 val) {}
++static inline void exynos9610_aux_inc(u32 off) {}
++static inline void exynos9610_aux_or(u32 off, u32 bit) {}
++static inline int exynos9610_async_enter(const char *name) { return -1; }
++static inline void exynos9610_async_stage(int slot, char ch) {}
++static inline void exynos9610_async_exit(int slot) {}
+ #endif
+ 
+ typedef int (*pm_callback_t)(struct device *);
+@@ -770,6 +782,8 @@
+ 	secdbg_base_built_set_suspend_device(NULL, NULL);
+ 	mutex_unlock(&dpm_list_mtx);
+ 	async_synchronize_full();
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_aux_or(0x880U, BIT(0));
+ 	dpm_show_time(starttime, state, 0, "noirq");
+ 	if (async_error)
+ 		dpm_save_failed_step(SUSPEND_RESUME_NOIRQ);
+@@ -912,6 +926,8 @@
+ 	secdbg_base_built_set_suspend_device(NULL, NULL);
+ 	mutex_unlock(&dpm_list_mtx);
+ 	async_synchronize_full();
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_aux_or(0x880U, BIT(1));
+ 	dpm_show_time(starttime, state, 0, "early");
+ 	if (async_error)
+ 		dpm_save_failed_step(SUSPEND_RESUME_EARLY);
+@@ -936,7 +952,8 @@
+  * @state: PM transition of the system being carried out.
+  * @async: If true, the device is being resumed asynchronously.
+  */
+-static void device_resume(struct device *dev, pm_message_t state, bool async)
++static void device_resume(struct device *dev, pm_message_t state, bool async,
++			  int aslot)
+ {
+ 	pm_callback_t callback = NULL;
+ 	const char *info = NULL;
+@@ -946,24 +963,31 @@
+ 	TRACE_DEVICE(dev);
+ 	TRACE_RESUME(0);
+ 
+-	if (dev->power.syscore)
++	if (dev->power.syscore) {
++		exynos9610_async_stage(aslot, 'S');
+ 		goto Complete;
++	}
+ 
+-	if (!dev->power.is_suspended)
++	if (!dev->power.is_suspended) {
++		exynos9610_async_stage(aslot, 'S');
+ 		goto Complete;
++	}
+ 
+ 	dev->power.is_suspended = false;
+ 
+ 	if (dev->power.direct_complete) {
+ 		/* Match the pm_runtime_disable() in __device_suspend(). */
+ 		pm_runtime_enable(dev);
++		exynos9610_async_stage(aslot, 'S');
+ 		goto Complete;
+ 	}
+ 
++	exynos9610_async_stage(aslot, 'W');
+ 	if (!dpm_wait_for_superior(dev, async))
+ 		goto Complete;
+ 
+ 	dpm_watchdog_set(&wd, dev);
++	exynos9610_async_stage(aslot, 'L');
+ 	device_lock(dev);
+ 
+ 	/*
+@@ -1011,10 +1035,13 @@
+ 	{
+ 		int _v50_slot = -1;
+ 
+-		if (callback && state.event == PM_EVENT_RESUME)
++		if (callback && state.event == PM_EVENT_RESUME) {
++			exynos9610_async_stage(aslot, 'R');
+ 			_v50_slot = exynos9610_dpm_enter("R:", dev_name(dev));
++		}
+ 		error = dpm_run_callback(callback, dev, state, info);
+ 		exynos9610_dpm_exit(_v50_slot);
++		exynos9610_async_stage(aslot, 'P');
+ 	}
+ 
+ 	device_unlock(dev);
+@@ -1035,9 +1062,14 @@
+ static void async_resume(void *data, async_cookie_t cookie)
+ {
+ 	struct device *dev = data;
++	int _v51_aslot = -1;
+ 
+-	device_resume(dev, pm_transition, true);
++	if (pm_transition.event == PM_EVENT_RESUME)
++		_v51_aslot = exynos9610_async_enter(dev_name(dev));
++	device_resume(dev, pm_transition, true, _v51_aslot);
+ 	put_device(dev);
++	if (pm_transition.event == PM_EVENT_RESUME)
++		exynos9610_async_exit(_v51_aslot);
+ }
+ 
+ /**
+@@ -1054,8 +1086,10 @@
+ 
+ 	trace_suspend_resume(TPS("dpm_resume"), state.event, true);
+ 	might_sleep();
+-	if (state.event == PM_EVENT_RESUME)
++	if (state.event == PM_EVENT_RESUME) {
+ 		exynos9610_dpm_phase(1U);
++		exynos9610_aux_or(0x880U, BIT(2));
++	}
+ 
+ 	pm_transition = state;
+ 	async_error = 0;
+@@ -1066,20 +1100,33 @@
+ 	 * Trigger the resume of "async" devices upfront so they don't have to
+ 	 * wait for the "non-async" ones they don't depend on.
+ 	 */
+-	list_for_each_entry(dev, &dpm_suspended_list, power.entry)
+-		dpm_async_fn(dev, async_resume);
++	{
++		u32 _tot = 0, _aq = 0;
++
++		list_for_each_entry(dev, &dpm_suspended_list, power.entry) {
++			_tot++;
++			if (dpm_async_fn(dev, async_resume))
++				_aq++;
++		}
++		if (state.event == PM_EVENT_RESUME) {
++			exynos9610_aux_trace(0x85cU, _tot);
++			exynos9610_aux_trace(0x858U, _aq);
++		}
++	}
+ 
+ 	while (!list_empty(&dpm_suspended_list)) {
+ 		dev = to_device(dpm_suspended_list.next);
+ 		secdbg_base_built_set_suspend_device(__func__, dev_name(dev));
+ 		list_move_tail(&dev->power.entry, &dpm_prepared_list);
++		if (state.event == PM_EVENT_RESUME)
++			exynos9610_aux_inc(0x864U);
+ 
+ 		if (!dev->power.async_in_progress) {
+ 			get_device(dev);
+ 
+ 			mutex_unlock(&dpm_list_mtx);
+ 
+-			device_resume(dev, state, false);
++			device_resume(dev, state, false, -1);
+ 
+ 			put_device(dev);
+ 
+@@ -1091,7 +1138,11 @@
+ 	if (state.event == PM_EVENT_RESUME)
+ 		exynos9610_dpm_phase(2U);
+ 	async_synchronize_full();
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_dpm_phase(25U);
+ 	dpm_show_time(starttime, state, 0, NULL);
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_dpm_phase(26U);
+ 	if (async_error)
+ 		dpm_save_failed_step(SUSPEND_RESUME);
+ 
+@@ -1171,6 +1222,8 @@
+ 
+ 	trace_suspend_resume(TPS("dpm_complete"), state.event, true);
+ 	might_sleep();
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_aux_or(0x880U, BIT(3));
+ 
+ 	INIT_LIST_HEAD(&list);
+ 	mutex_lock(&dpm_list_mtx);
+@@ -1198,6 +1251,8 @@
+ 
+ 	/* Allow device probing and trigger re-probing of deferred devices */
+ 	device_unblock_probing();
++	if (state.event == PM_EVENT_RESUME)
++		exynos9610_aux_or(0x880U, BIT(4));
+ 	trace_suspend_resume(TPS("dpm_complete"), state.event, false);
+ }
+ 
+diff --git a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c	2027-01-01 16:59:41.357480001 +0530
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c	2027-01-01 17:00:47.851085479 +0530
+@@ -862,6 +862,10 @@
+ static u32 v50_r_enter;
+ static u32 v50_r_exit;
+ static u32 v50_slot_ovf;
++static u32 v51_slot_mask;
++static u32 v51_a_ent;
++static u32 v51_a_ext;
++static u32 v51_a_ovf;
+ 
+ void exynos9610_dpm_trace(const char *tag, const char *name)
+ {
+@@ -948,6 +952,129 @@
+ 	dsb(sy);
+ }
+ 
++void exynos9610_aux_trace(u32 off, u32 val)
++{
++	if (!READ_ONCE(deep_breadcrumb) || !bc_base)
++		return;
++	if (pm_suspend_target_state != PM_SUSPEND_MEM)
++		return;
++	if (off < 0x850U || off > 0x88cU || (off & 3U))
++		return;
++	writel(val, bc_base + off);
++	dsb(sy);
++}
++EXPORT_SYMBOL_GPL(exynos9610_aux_trace);
++
++void exynos9610_aux_inc(u32 off)
++{
++	unsigned long flags;
++	u32 v;
++
++	if (!READ_ONCE(deep_breadcrumb) || !bc_base)
++		return;
++	if (pm_suspend_target_state != PM_SUSPEND_MEM)
++		return;
++	if (off < 0x850U || off > 0x88cU || (off & 3U))
++		return;
++	raw_spin_lock_irqsave(&v50_dpm_lock, flags);
++	v = readl(bc_base + off) + 1U;
++	writel(v, bc_base + off);
++	dsb(sy);
++	raw_spin_unlock_irqrestore(&v50_dpm_lock, flags);
++}
++EXPORT_SYMBOL_GPL(exynos9610_aux_inc);
++
++void exynos9610_aux_or(u32 off, u32 bit)
++{
++	unsigned long flags;
++	u32 v;
++
++	if (!READ_ONCE(deep_breadcrumb) || !bc_base)
++		return;
++	if (pm_suspend_target_state != PM_SUSPEND_MEM)
++		return;
++	if (off < 0x850U || off > 0x88cU || (off & 3U))
++		return;
++	raw_spin_lock_irqsave(&v50_dpm_lock, flags);
++	v = readl(bc_base + off) | bit;
++	writel(v, bc_base + off);
++	dsb(sy);
++	raw_spin_unlock_irqrestore(&v50_dpm_lock, flags);
++}
++EXPORT_SYMBOL_GPL(exynos9610_aux_or);
++
++int exynos9610_async_enter(const char *name)
++{
++	char buf[48];
++	u32 w[12];
++	unsigned long flags;
++	unsigned int i;
++	u32 avail;
++	int slot = -1;
++
++	if (!READ_ONCE(deep_breadcrumb) || !bc_base)
++		return -1;
++	if (pm_suspend_target_state != PM_SUSPEND_MEM)
++		return -1;
++
++	memset(buf, 0, sizeof(buf));
++	snprintf(buf, sizeof(buf), "Q:%s", name ? name : "");
++	memcpy(w, buf, sizeof(w));
++
++	raw_spin_lock_irqsave(&v50_dpm_lock, flags);
++	v51_a_ent++;
++	writel(v51_a_ent, bc_base + 0x850U);
++	avail = (~v51_slot_mask) & 0xffffU;
++	if (avail) {
++		slot = __ffs(avail);
++		v51_slot_mask |= BIT(slot);
++		for (i = 0; i < 12; i++)
++			writel(w[i], bc_base + 0x100U + (u32)slot * 48U + i * 4U);
++	} else {
++		v51_a_ovf++;
++		writel(v51_a_ovf, bc_base + 0x860U);
++	}
++	dsb(sy);
++	raw_spin_unlock_irqrestore(&v50_dpm_lock, flags);
++	return slot;
++}
++
++void exynos9610_async_stage(int slot, char ch)
++{
++	unsigned long flags;
++	u32 w0;
++
++	if (slot < 0 || slot >= 16 || !bc_base)
++		return;
++	raw_spin_lock_irqsave(&v50_dpm_lock, flags);
++	w0 = readl(bc_base + 0x100U + (u32)slot * 48U);
++	w0 = (w0 & ~0xffU) | (u32)(u8)ch;
++	writel(w0, bc_base + 0x100U + (u32)slot * 48U);
++	dsb(sy);
++	raw_spin_unlock_irqrestore(&v50_dpm_lock, flags);
++}
++
++void exynos9610_async_exit(int slot)
++{
++	unsigned long flags;
++	unsigned int i;
++
++	if (!READ_ONCE(deep_breadcrumb) || !bc_base)
++		return;
++	if (pm_suspend_target_state != PM_SUSPEND_MEM)
++		return;
++	raw_spin_lock_irqsave(&v50_dpm_lock, flags);
++	v51_a_ext++;
++	writel(v51_a_ext, bc_base + 0x854U);
++	if (slot >= 0 && slot < 16) {
++		for (i = 0; i < 12; i++)
++			writel(0x0U, bc_base + 0x100U + (u32)slot * 48U + i * 4U);
++		v51_slot_mask &= ~BIT(slot);
++	}
++	dsb(sy);
++	raw_spin_unlock_irqrestore(&v50_dpm_lock, flags);
++}
++
+ void exynos9610_cr_trace(u32 idx)
+ {
+ 	static const u32 offs[] = {
+@@ -1127,6 +1254,8 @@
+ 					writel(0x0U, bc_base + 0x400U + j * 4U);
+ 				for (j = 0; j < 240; j++)
+ 					writel(0x0U, bc_base + 0x840U + j * 4U);
++				for (j = 0; j < 192; j++)
++					writel(0x0U, bc_base + 0x100U + j * 4U);
+ 				{
+ 					unsigned long __fl;
+ 
+@@ -1135,6 +1264,10 @@
+ 					v50_r_enter = 0U;
+ 					v50_r_exit = 0U;
+ 					v50_slot_ovf = 0U;
++					v51_slot_mask = 0U;
++					v51_a_ent = 0U;
++					v51_a_ext = 0U;
++					v51_a_ovf = 0U;
+ 					raw_spin_unlock_irqrestore(&v50_dpm_lock, __fl);
+ 				}
+ 			}
+@@ -1576,6 +1709,31 @@
+ 				}
+ 				pr_info("exynos9610-pm: v50dpm[%u]=%s\n", s, sname);
+ 			}
++			pr_info("exynos9610-pm: v51dpm tot=%u loop=%u aq=%u aent=%u aext=%u aovf=%u nph=0x%x ufs=%u/%u ufsc=%u/%u/0x%x\n",
++				readl(bc_base + 0x85cU), readl(bc_base + 0x864U),
++				readl(bc_base + 0x858U), readl(bc_base + 0x850U),
++				readl(bc_base + 0x854U), readl(bc_base + 0x860U),
++				readl(bc_base + 0x880U),
++				readl(bc_base + 0x868U), readl(bc_base + 0x86cU),
++				readl(bc_base + 0x870U), readl(bc_base + 0x874U),
++				readl(bc_base + 0x878U));
++			for (s = 0; s < 16; s++) {
++				nz = 0;
++				for (j = 0; j < 12; j++) {
++					sw[j] = readl(bc_base + 0x100U + s * 48U + j * 4U);
++					if (sw[j])
++						nz++;
++				}
++				if (!nz)
++					continue;
++				memcpy(sname, sw, sizeof(sname));
++				sname[47] = '\0';
++				for (j = 0; j < 47 && sname[j]; j++) {
++					if (sname[j] < 32 || sname[j] > 126)
++						sname[j] = '.';
++				}
++				pr_info("exynos9610-pm: v51a[%u]=%s\n", s, sname);
++			}
+ 		}
+ 		pr_info("exynos9610-pm: pre2 cseq=0x%x cmif=0x%x l2=0x%x/0x%x wk=0x%x/0x%x flt1=0x%08x pend1=0x%08x scseq=0x%x scmif=0x%x cr=%d%d%d%d%d%d%d%d%d%d mode=0x%x\n",
+ 			readl(bc_base + 0xe00U), readl(bc_base + 0xe04U),
+diff --git a/kernel-6.12/drivers/ufs/core/ufshcd.c b/kernel-6.12/drivers/ufs/core/ufshcd.c
+--- a/kernel-6.12/drivers/ufs/core/ufshcd.c	2027-01-01 16:59:34.207032757 +0530
++++ b/kernel-6.12/drivers/ufs/core/ufshcd.c	2027-01-01 17:00:47.859083752 +0530
+@@ -44,6 +44,14 @@
+ #undef CREATE_TRACE_POINTS
+ #include <trace/hooks/ufshcd.h>
+ 
++#ifdef CONFIG_EXYNOS9610_PM
++extern void exynos9610_aux_trace(u32 off, u32 val);
++extern void exynos9610_aux_inc(u32 off);
++#else
++static inline void exynos9610_aux_trace(u32 off, u32 val) {}
++static inline void exynos9610_aux_inc(u32 off) {}
++#endif
++
+ #define UFSHCD_ENABLE_INTRS	(UTP_TRANSFER_REQ_COMPL |\
+ 				 UTP_TASK_REQ_COMPL |\
+ 				 UFSHCD_ERROR_MASK)
+@@ -10136,14 +10144,22 @@
+ {
+ 	int ret;
+ 	enum uic_link_state old_link_state = hba->uic_link_state;
++	bool _v51_tr = (pm_op == UFS_SYSTEM_PM);
+ 
+ 	hba->pm_op_in_progress = true;
++	if (_v51_tr) {
++		exynos9610_aux_trace(0x878U, ((u32)old_link_state << 16) |
++				     (u32)(hba->curr_dev_pwr_mode & 0xffffU));
++		exynos9610_aux_trace(0x870U, 11U);
++	}
+ 
+ 	/*
+ 	 * Call vendor specific resume callback. As these callbacks may access
+ 	 * vendor specific host controller register space call them when the
+ 	 * host clocks are ON.
+ 	 */
++	if (_v51_tr)
++		exynos9610_aux_trace(0x870U, 12U);
+ 	ret = ufshcd_vops_resume(hba, pm_op);
+ 	if (ret)
+ 		goto out;
+@@ -10152,6 +10168,8 @@
+ 	WARN_ON(ufshcd_is_ufs_dev_deepsleep(hba) && !ufshcd_is_link_off(hba));
+ 
+ 	if (ufshcd_is_link_hibern8(hba)) {
++		if (_v51_tr)
++			exynos9610_aux_trace(0x870U, 13U);
+ 		ret = ufshcd_uic_hibern8_exit(hba);
+ 		if (!ret) {
+ 			ufshcd_set_link_active(hba);
+@@ -10167,6 +10185,8 @@
+ 		 * Note, in the case of DeepSleep, the device will exit
+ 		 * DeepSleep due to device reset.
+ 		 */
++		if (_v51_tr)
++			exynos9610_aux_trace(0x870U, 14U);
+ 		ret = ufshcd_reset_and_restore(hba);
+ 		/*
+ 		 * ufshcd_reset_and_restore() should have already
+@@ -10177,6 +10197,8 @@
+ 	}
+ 
+ 	if (!ufshcd_is_ufs_dev_active(hba)) {
++		if (_v51_tr)
++			exynos9610_aux_trace(0x870U, 15U);
+ 		ret = ufshcd_set_dev_pwr_mode(hba, UFS_ACTIVE_PWR_MODE);
+ 		if (ret)
+ 			goto set_old_link_state;
+@@ -10185,6 +10207,8 @@
+ 				      msecs_to_jiffies(UFS_RTC_UPDATE_INTERVAL_MS));
+ 	}
+ 
++	if (_v51_tr)
++		exynos9610_aux_trace(0x870U, 16U);
+ 	if (ufshcd_keep_autobkops_enabled_except_suspend(hba))
+ 		ufshcd_enable_auto_bkops(hba);
+ 	else
+@@ -10194,17 +10218,25 @@
+ 		 */
+ 		ufshcd_bkops_ctrl(hba);
+ 
+-	if (hba->ee_usr_mask)
++	if (hba->ee_usr_mask) {
++		if (_v51_tr)
++			exynos9610_aux_trace(0x870U, 17U);
+ 		ufshcd_write_ee_control(hba);
++	}
+ 
+-	if (ufshcd_is_clkscaling_supported(hba))
++	if (ufshcd_is_clkscaling_supported(hba)) {
++		if (_v51_tr)
++			exynos9610_aux_trace(0x870U, 18U);
+ 		ufshcd_clk_scaling_suspend(hba, false);
++	}
+ 
+ 	if (hba->dev_info.b_rpm_dev_flush_capable) {
+ 		hba->dev_info.b_rpm_dev_flush_capable = false;
+ 		cancel_delayed_work(&hba->rpm_dev_flush_recheck_work);
+ 	}
+ 
++	if (_v51_tr)
++		exynos9610_aux_trace(0x870U, 19U);
+ 	ufshcd_configure_auto_hibern8(hba);
+ 
+ 	goto out;
+@@ -10212,14 +10244,20 @@
+ set_old_link_state:
+ 	ufshcd_link_state_transition(hba, old_link_state, 0);
+ vendor_suspend:
++	if (_v51_tr)
++		exynos9610_aux_trace(0x870U, 25U);
+ 	ufshcd_vops_suspend(hba, pm_op, PRE_CHANGE);
+ 	ufshcd_vops_suspend(hba, pm_op, POST_CHANGE);
+ out:
+ 	if (ret)
+ 		ufshcd_update_evt_hist(hba, UFS_EVT_WL_RES_ERR, (u32)ret);
+ 	hba->clk_gating.is_suspended = false;
++	if (_v51_tr)
++		exynos9610_aux_trace(0x870U, 24U);
+ 	ufshcd_release(hba);
+ 	hba->pm_op_in_progress = false;
++	if (_v51_tr)
++		exynos9610_aux_trace(0x870U, 20U);
+ 	return ret;
+ }
+ 
+@@ -10303,9 +10341,13 @@
+ 	ktime_t start = ktime_get();
+ 
+ 	hba = shost_priv(sdev->host);
++	exynos9610_aux_inc(0x874U);
++	exynos9610_aux_trace(0x870U, 10U);
+ 
+-	if (pm_runtime_suspended(dev))
++	if (pm_runtime_suspended(dev)) {
++		exynos9610_aux_trace(0x870U, 23U);
+ 		goto out;
++	}
+ 
+ 	ret = __ufshcd_wl_resume(hba, UFS_SYSTEM_PM);
+ 	if (ret)
+@@ -10317,7 +10359,9 @@
+ 	if (!ret)
+ 		hba->is_sys_suspended = false;
+ 	hba->system_suspending = false;
++	exynos9610_aux_trace(0x870U, 21U);
+ 	up(&hba->host_sem);
++	exynos9610_aux_trace(0x870U, 22U);
+ 	return ret;
+ }
+ #endif
+diff --git a/kernel-6.12/drivers/ufs/host/ufs-exynos.c b/kernel-6.12/drivers/ufs/host/ufs-exynos.c
+--- a/kernel-6.12/drivers/ufs/host/ufs-exynos.c	2027-01-01 16:59:41.405469583 +0530
++++ b/kernel-6.12/drivers/ufs/host/ufs-exynos.c	2027-01-01 17:00:47.851085479 +0530
+@@ -32,6 +32,14 @@
+ 
+ #define DATA_UNIT_SIZE		4096
+ 
++#ifdef CONFIG_EXYNOS9610_PM
++extern void exynos9610_aux_trace(u32 off, u32 val);
++extern void exynos9610_aux_inc(u32 off);
++#else
++static inline void exynos9610_aux_trace(u32 off, u32 val) {}
++static inline void exynos9610_aux_inc(u32 off) {}
++#endif
++
+ static struct exynos_ufs *g_exynos9610_ufs;
+ static unsigned int exynos9610_ufs_int_khz = 533000;
+ static unsigned int exynos9610_ufs_qos_idle_ms = 200;
+@@ -1996,26 +2004,52 @@
+ static int exynos_ufs_resume(struct ufs_hba *hba, enum ufs_pm_op pm_op)
+ {
+ 	struct exynos_ufs *ufs = ufshcd_get_variant(hba);
++	bool _v51_tr = (pm_op == UFS_SYSTEM_PM);
+ 
+-	if (!ufshcd_is_link_active(hba))
++	if (_v51_tr) {
++		exynos9610_aux_inc(0x86cU);
++		exynos9610_aux_trace(0x868U, 1U);
++	}
++
++	if (!ufshcd_is_link_active(hba)) {
++		if (_v51_tr)
++			exynos9610_aux_trace(0x868U, 2U);
+ 		phy_power_on(ufs->phy);
++	}
+ 
+-	if (ufs->sysreg)
++	if (ufs->sysreg) {
++		if (_v51_tr)
++			exynos9610_aux_trace(0x868U, 3U);
+ 		exynos_ufs_shareability(ufs);
++	}
++	if (_v51_tr)
++		exynos9610_aux_trace(0x868U, 4U);
+ 	exynos_ufs_config_smu(ufs);
+-	if (ufs->opts & EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL)
++	if (ufs->opts & EXYNOS_UFS_OPT_BROKEN_AUTO_CLK_CTRL) {
++		if (_v51_tr)
++			exynos9610_aux_trace(0x868U, 5U);
+ 		exynos_ufs_disable_auto_ctrl_hcc(ufs);
++	}
++	if (_v51_tr)
++		exynos9610_aux_trace(0x868U, 6U);
+ 	exynos_ufs_fmp_resume(hba);
+ 	if (exynos_pm_qos_request_active(&ufs->pm_qos_int)) {
+ 		unsigned int idle_ms = READ_ONCE(exynos9610_ufs_qos_idle_ms);
+ 		s32 khz = READ_ONCE(exynos9610_ufs_int_khz);
+ 
++		if (_v51_tr)
++			exynos9610_aux_trace(0x868U, 7U);
+ 		exynos_pm_qos_update_request(&ufs->pm_qos_int, khz);
+ 		WRITE_ONCE(exynos9610_ufs_qos_active, khz != 0);
+-		if (idle_ms)
++		if (idle_ms) {
++			if (_v51_tr)
++				exynos9610_aux_trace(0x868U, 8U);
+ 			mod_delayed_work(system_wq, &exynos9610_ufs_qos_idle_work,
+ 					 msecs_to_jiffies(idle_ms));
++		}
+ 	}
++	if (_v51_tr)
++		exynos9610_aux_trace(0x868U, 9U);
+ 	return 0;
+ }
+ 
