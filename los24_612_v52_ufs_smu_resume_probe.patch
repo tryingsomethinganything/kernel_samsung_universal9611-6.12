@@ -1,0 +1,164 @@
+diff --git a/kernel-6.12/drivers/ufs/host/ufs-exynos.c b/kernel-6.12/drivers/ufs/host/ufs-exynos.c
+--- a/kernel-6.12/drivers/ufs/host/ufs-exynos.c	2027-01-01 17:35:01.986763965 +0530
++++ b/kernel-6.12/drivers/ufs/host/ufs-exynos.c	2027-01-01 17:35:02.006759776 +0530
+@@ -128,6 +128,39 @@
+ module_param_named(h8_clkgate, exynos9610_ufs_h8_clkgate, bool, 0444);
+ MODULE_PARM_DESC(h8_clkgate, "Enable UFS hibern8 with clock gating (default 0)");
+ 
++static unsigned int exynos9610_smu_resume_mode;
++module_param_named(smu_resume_mode, exynos9610_smu_resume_mode, uint, 0644);
++MODULE_PARM_DESC(smu_resume_mode,
++		 "Exynos9610 UFS SMU/FMP resume mode (0=off,1=SMU_RESUME,2=FMP_SEC(0)+SMU_RESUME,3=FMP_SEC(3)+SMU_RESUME,4=SMU_INIT,5=FMP_SEC(3)+SMU_INIT,6=MMIO_SMU)");
++
++static bool exynos9610_smu_in_postlink;
++module_param_named(smu_in_postlink, exynos9610_smu_in_postlink, bool, 0644);
++MODULE_PARM_DESC(smu_in_postlink, "Also run SMU/FMP resume in exynos9610_ufs_post_link");
++
++static void exynos9610_ufs_run_smu(struct exynos_ufs *ufs, const char *where,
++				   unsigned int mode);
++
++static int exynos9610_smu_kick_set(const char *val,
++				   const struct kernel_param *kp)
++{
++	unsigned int mode = 0;
++	int ret;
++
++	ret = kstrtouint(val, 0, &mode);
++	if (ret)
++		return ret;
++	if (!g_exynos9610_ufs)
++		return -ENODEV;
++	exynos9610_ufs_run_smu(g_exynos9610_ufs, "kick", mode);
++	return 0;
++}
++
++static const struct kernel_param_ops exynos9610_smu_kick_ops = {
++	.set = exynos9610_smu_kick_set,
++};
++module_param_cb(smu_kick_now, &exynos9610_smu_kick_ops, NULL, 0200);
++MODULE_PARM_DESC(smu_kick_now, "Immediately run UFS SMU/FMP resume mode N");
++
+ /*
+  * Exynos's Vendor specific registers for UFSHCI
+  */
+@@ -605,6 +638,10 @@
+ 	exynos9610_ufs_dme_set(ufs, 0x42, rx, 0xac);
+ 	exynos9610_ufs_dme_set(ufs, 0x200, EXYNOS9610_NO_LANE, 0x00);
+ 
++	if (READ_ONCE(exynos9610_smu_in_postlink))
++		exynos9610_ufs_run_smu(ufs, "post_link",
++				       READ_ONCE(exynos9610_smu_resume_mode));
++
+ 	if (ufs->sysreg)
+ 		regmap_read(ufs->sysreg, ufs->iocc_offset, &iocc);
+ 	dev_info(ufs->hba->dev,
+@@ -1694,6 +1731,99 @@
+ 
+ #endif /* !CONFIG_SCSI_UFS_CRYPTO */
+ 
++#define EXYNOS9610_SMC_FMP_SECURITY	0xC2001810UL
++#define EXYNOS9610_SMC_SMU		0xC2001850UL
++#define EXYNOS9610_SMC_FMP_SMU_RESUME	0xC2001860UL
++
++static void exynos9610_ufs_run_smu(struct exynos_ufs *ufs, const char *where,
++				   unsigned int mode)
++{
++	struct arm_smccc_res res;
++	u32 val, reg;
++
++	if (!ufs || !mode)
++		return;
++
++	switch (mode) {
++	case 1:
++		arm_smccc_smc(EXYNOS9610_SMC_FMP_SMU_RESUME, 0, 0, 0,
++			      0, 0, 0, 0, &res);
++		dev_info(ufs->hba->dev,
++			 "v52 smu[%s] mode=1 SMU_RESUME a0=%ld (0x%lx)
++",
++			 where, (long)res.a0, res.a0);
++		break;
++	case 2:
++		arm_smccc_smc(EXYNOS9610_SMC_FMP_SECURITY, 0, 0, 0,
++			      0, 0, 0, 0, &res);
++		dev_info(ufs->hba->dev,
++			 "v52 smu[%s] mode=2 FMP_SEC(0) a0=%ld (0x%lx)
++",
++			 where, (long)res.a0, res.a0);
++		arm_smccc_smc(EXYNOS9610_SMC_FMP_SMU_RESUME, 0, 0, 0,
++			      0, 0, 0, 0, &res);
++		dev_info(ufs->hba->dev,
++			 "v52 smu[%s] mode=2 SMU_RESUME a0=%ld (0x%lx)
++",
++			 where, (long)res.a0, res.a0);
++		break;
++	case 3:
++		arm_smccc_smc(EXYNOS9610_SMC_FMP_SECURITY, 0, 0, 3,
++			      0, 0, 0, 0, &res);
++		dev_info(ufs->hba->dev,
++			 "v52 smu[%s] mode=3 FMP_SEC(3) a0=%ld (0x%lx)
++",
++			 where, (long)res.a0, res.a0);
++		arm_smccc_smc(EXYNOS9610_SMC_FMP_SMU_RESUME, 0, 0, 0,
++			      0, 0, 0, 0, &res);
++		dev_info(ufs->hba->dev,
++			 "v52 smu[%s] mode=3 SMU_RESUME a0=%ld (0x%lx)
++",
++			 where, (long)res.a0, res.a0);
++		break;
++	case 4:
++		arm_smccc_smc(EXYNOS9610_SMC_SMU, 0, 0, 0,
++			      0, 0, 0, 0, &res);
++		dev_info(ufs->hba->dev,
++			 "v52 smu[%s] mode=4 SMU_INIT a0=%ld (0x%lx)
++",
++			 where, (long)res.a0, res.a0);
++		break;
++	case 5:
++		arm_smccc_smc(EXYNOS9610_SMC_FMP_SECURITY, 0, 0, 3,
++			      0, 0, 0, 0, &res);
++		dev_info(ufs->hba->dev,
++			 "v52 smu[%s] mode=5 FMP_SEC(3) a0=%ld (0x%lx)
++",
++			 where, (long)res.a0, res.a0);
++		arm_smccc_smc(EXYNOS9610_SMC_SMU, 0, 0, 0,
++			      0, 0, 0, 0, &res);
++		dev_info(ufs->hba->dev,
++			 "v52 smu[%s] mode=5 SMU_INIT a0=%ld (0x%lx)
++",
++			 where, (long)res.a0, res.a0);
++		break;
++	case 6:
++		exynos_ufs_disable_auto_ctrl_hcc_save(ufs, &val);
++		reg = ufsp_readl(ufs, UFSPRSECURITY);
++		ufsp_writel(ufs, reg | NSSMU, UFSPRSECURITY);
++		ufsp_writel(ufs, 0x0, UFSPSBEGIN0);
++		ufsp_writel(ufs, 0xffffffff, UFSPSEND0);
++		ufsp_writel(ufs, 0xff, UFSPSLUN0);
++		ufsp_writel(ufs, 0xf1, UFSPSCTRL0);
++		exynos_ufs_auto_ctrl_hcc_restore(ufs, &val);
++		dev_info(ufs->hba->dev,
++			 "v52 smu[%s] mode=6 MMIO old_sec=0x%x
++", where, reg);
++		break;
++	default:
++		dev_warn(ufs->hba->dev,
++			 "v52 smu[%s] unknown mode=%u
++", where, mode);
++		break;
++	}
++}
++
+ static int exynos_ufs_init(struct ufs_hba *hba)
+ {
+ 	struct device *dev = hba->dev;
+@@ -2033,6 +2163,9 @@
+ 	if (_v51_tr)
+ 		exynos9610_aux_trace(0x868U, 6U);
+ 	exynos_ufs_fmp_resume(hba);
++	if (_v51_tr && READ_ONCE(exynos9610_smu_resume_mode))
++		exynos9610_ufs_run_smu(ufs, "resume",
++				       READ_ONCE(exynos9610_smu_resume_mode));
+ 	if (exynos_pm_qos_request_active(&ufs->pm_qos_int)) {
+ 		unsigned int idle_ms = READ_ONCE(exynos9610_ufs_qos_idle_ms);
+ 		s32 khz = READ_ONCE(exynos9610_ufs_int_khz);
