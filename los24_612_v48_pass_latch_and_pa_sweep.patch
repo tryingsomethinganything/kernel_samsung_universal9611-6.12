@@ -1,0 +1,393 @@
+--- a/kernel-6.12/arch/arm64/kernel/sleep.S
++++ b/kernel-6.12/arch/arm64/kernel/sleep.S
+@@ -549,6 +549,264 @@
+ 	adr_l	x10, v46_data_magic
+ 	ldr	x11, [x10]
+ 	str	x11, [x13, #0x278]
++	/* v48: >4GB pass-1/pass-2 latch + PMU RST_STAT/INFORM + PA eq_mask
++	 * Clobbers: x9, x10, x11, x12, x14, x15, x16, x17. Preserves: x0, x13, x18..x30.
++	 * Uses bc_base+0x700..0x83f (x13+0x300..0x43f).
++	 */
++	ldr	x10, [x13, #0x300]
++	ldr	x11, [x13, #0x308]
++	ldr	x12, [x13, #0x310]
++	and	x14, x10, x11
++	and	x15, x11, x12
++	and	x16, x10, x12
++	orr	x9, x14, x15
++	orr	x9, x9, x16
++	movz	x14, #0x8000, lsl #16
++	movz	x15, #0x000a, lsl #32
++	cmp	x9, x14
++	b.lo	.Lv48_nohi
++	cmp	x9, x15
++	b.hs	.Lv48_nohi
++	tst	x9, #0xfff
++	b.ne	.Lv48_nohi
++	ldr	x10, [x9]
++	movz	x11, #0x4749
++	movk	x11, #0x4d41, lsl #16
++	movk	x11, #0x385f, lsl #32
++	movk	x11, #0x5634, lsl #48
++	cmp	x10, x11
++	b.ne	.Lv48_nohi
++	movz	w10, #0x55aa
++	movk	w10, #0x55aa, lsl #16
++	str	w10, [x13, #0x324]
++	ldr	x16, [x9, #0x08]
++	add	x16, x16, #1
++	str	x16, [x9, #0x08]
++	str	w16, [x13, #0x320]
++	b	.Lv48_hi_ok
++.Lv48_nohi:
++	movz	w10, #0xbeef
++	movk	w10, #0xdead, lsl #16
++	str	w10, [x13, #0x324]
++	mov	x9, xzr
++	ldr	w16, [x13, #0x320]
++	add	w16, w16, #1
++	str	w16, [x13, #0x320]
++.Lv48_hi_ok:
++	cmp	w16, #1
++	b.ne	.Lv48_chk_p2
++	add	x17, x13, #0x340
++	movz	w10, #0x3831
++	movk	w10, #0x5634, lsl #16
++	b	.Lv48_do_latch
++.Lv48_chk_p2:
++	cmp	w16, #2
++	b.ne	.Lv48_done
++	add	x17, x13, #0x3c0
++	movz	w10, #0x3832
++	movk	w10, #0x5634, lsl #16
++.Lv48_do_latch:
++	str	w10, [x17, #0x00]
++	str	w16, [x17, #0x3c]
++	movz	x14, #0x0000
++	movk	x14, #0x1186, lsl #16
++	ldr	w10, [x14, #0x200]
++	str	w10, [x17, #0x10]
++	ldr	w10, [x14, #0x204]
++	str	w10, [x17, #0x14]
++	ldr	w10, [x14, #0x240]
++	str	w10, [x17, #0x18]
++	ldr	w10, [x14, #0x404]
++	str	w10, [x17, #0x1c]
++	ldr	w10, [x14, #0x600]
++	str	w10, [x17, #0x20]
++	ldr	w10, [x14, #0x800]
++	str	w10, [x17, #0x24]
++	ldr	w10, [x14, #0x804]
++	str	w10, [x17, #0x28]
++	ldr	w10, [x14, #0x810]
++	str	w10, [x17, #0x2c]
++	mrs	x10, mpidr_el1
++	str	w10, [x17, #0x30]
++	mrs	x10, midr_el1
++	str	w10, [x17, #0x34]
++	mrs	x10, sctlr_el1
++	str	w10, [x17, #0x38]
++	mov	w14, wzr
++	mov	w15, wzr
++	/* Bit 0: v46_data_magic */
++	adr_l	x10, v46_data_magic
++	ldr	x11, [x10]
++	str	x11, [x17, #0x40]
++	cbz	x11, 1f
++	orr	w15, w15, #(1 << 0)
++1:	movz	x12, #0x5678
++	movk	x12, #0xdead, lsl #16
++	movk	x12, #0x1234, lsl #32
++	movk	x12, #0xa5a5, lsl #48
++	cmp	x11, x12
++	b.ne	2f
++	orr	w14, w14, #(1 << 0)
++2:	/* Bit 1: v46_page_pa */
++	adr_l	x10, v46_page_pa
++	ldr	x11, [x10]
++	str	x11, [x17, #0x48]
++	cbz	x11, 3f
++	orr	w15, w15, #(1 << 1)
++3:	cbz	x9, 4f
++	ldr	x12, [x9, #0x18]
++	cmp	x11, x12
++	b.ne	4f
++	orr	w14, w14, #(1 << 1)
++4:	/* Bit 2: v46_bss_page[0] */
++	adr_l	x10, v46_bss_page
++	ldr	x11, [x10]
++	str	x11, [x17, #0x50]
++	cbz	x11, 5f
++	orr	w15, w15, #(1 << 2)
++5:	movz	x12, #0x8765
++	movk	x12, #0xbeef, lsl #16
++	movk	x12, #0x4321, lsl #32
++	movk	x12, #0xb6b6, lsl #48
++	cmp	x11, x12
++	b.ne	6f
++	orr	w14, w14, #(1 << 2)
++6:	/* Bit 3: exynos9610_bc_base, Bit 4: exynos9610_resume_flags */
++	adr_l	x10, exynos9610_bc_base
++	ldr	x11, [x10]
++	mov	w12, wzr
++	cbz	x11, 7f
++	orr	w15, w15, #(1 << 3)
++	mov	w12, #1
++	cbz	x9, 7f
++	ldr	x10, [x9, #0x78]
++	cmp	x11, x10
++	b.ne	7f
++	orr	w14, w14, #(1 << 3)
++7:	adr_l	x10, exynos9610_resume_flags
++	ldr	w11, [x10]
++	str	w12, [x17, #0x78]
++	str	w11, [x17, #0x7c]
++	cbz	w11, 8f
++	orr	w15, w15, #(1 << 4)
++8:	cbz	x9, 9f
++	ldr	x12, [x9, #0x28]
++	cmp	x11, x12
++	b.ne	9f
++	orr	w14, w14, #(1 << 4)
++9:	cbz	x9, .Lv48_store_masks
++	/* Bit 5: GFP_DMA32 (<4GB outside Image) */
++	ldr	x10, [x9, #0x30]
++	movz	x11, #0x8000, lsl #16
++	cmp	x10, x11
++	b.lo	10f
++	movz	x11, #0x0001, lsl #32
++	cmp	x10, x11
++	b.hs	10f
++	tst	x10, #0xfff
++	b.ne	10f
++	ldr	x11, [x10]
++	str	x11, [x17, #0x58]
++	cbz	x11, 10f
++	orr	w15, w15, #(1 << 5)
++	ldr	x12, [x9, #0x38]
++	cmp	x11, x12
++	b.ne	10f
++	orr	w14, w14, #(1 << 5)
++10:	/* Bit 6: >4GB control page *(pre_pgpa) */
++	ldr	x10, [x9, #0x18]
++	movz	x11, #0x8000, lsl #16
++	cmp	x10, x11
++	b.lo	11f
++	movz	x11, #0x000a, lsl #32
++	cmp	x10, x11
++	b.hs	11f
++	tst	x10, #0xfff
++	b.ne	11f
++	ldr	x11, [x10]
++	str	x11, [x17, #0x60]
++	cbz	x11, 11f
++	orr	w15, w15, #(1 << 6)
++	ldr	x12, [x9, #0x40]
++	cmp	x11, x12
++	b.ne	11f
++	orr	w14, w14, #(1 << 6)
++11:	/* Bit 7: s0[0x90] (lr) */
++	ldr	x10, [x9, #0x48]
++	movz	x11, #0x8000, lsl #16
++	cmp	x10, x11
++	b.lo	12f
++	movz	x11, #0x000a, lsl #32
++	cmp	x10, x11
++	b.hs	12f
++	tst	x10, #7
++	b.ne	12f
++	ldr	x11, [x10, #0x90]
++	cbz	x11, 12f
++	orr	w15, w15, #(1 << 7)
++	ldr	x12, [x9, #0x50]
++	cmp	x11, x12
++	b.ne	12f
++	orr	w14, w14, #(1 << 7)
++12:	/* Bit 8: l1 (swapper_pg_dir entry) */
++	ldr	x10, [x9, #0x58]
++	movz	x11, #0x8000, lsl #16
++	cmp	x10, x11
++	b.lo	13f
++	movz	x11, #0x000a, lsl #32
++	cmp	x10, x11
++	b.hs	13f
++	tst	x10, #7
++	b.ne	13f
++	ldr	x11, [x10]
++	str	x11, [x17, #0x68]
++	cbz	x11, 13f
++	orr	w15, w15, #(1 << 8)
++	ldr	x12, [x9, #0x60]
++	cmp	x11, x12
++	b.ne	13f
++	orr	w14, w14, #(1 << 8)
++13:	/* Bit 9: l2 (bc_base L2 PTE) */
++	ldr	x10, [x9, #0x68]
++	movz	x11, #0x8000, lsl #16
++	cmp	x10, x11
++	b.lo	.Lv48_store_masks
++	movz	x11, #0x000a, lsl #32
++	cmp	x10, x11
++	b.hs	.Lv48_store_masks
++	tst	x10, #7
++	b.ne	.Lv48_store_masks
++	ldr	x11, [x10]
++	str	x11, [x17, #0x70]
++	cbz	x11, .Lv48_store_masks
++	orr	w15, w15, #(1 << 9)
++	ldr	x12, [x9, #0x70]
++	cmp	x11, x12
++	b.ne	.Lv48_store_masks
++	orr	w14, w14, #(1 << 9)
++.Lv48_store_masks:
++	and	w14, w14, #0xffff
++	orr	w10, w14, w14, lsl #16
++	str	w10, [x17, #0x04]
++	mvn	w11, w14
++	and	w11, w11, #0xffff
++	orr	w11, w11, w11, lsl #16
++	str	w11, [x17, #0x08]
++	and	w15, w15, #0xffff
++	orr	w12, w15, w15, lsl #16
++	str	w12, [x17, #0x0c]
++	cbz	x9, .Lv48_done
++	cmp	w16, #1
++	b.ne	14f
++	add	x10, x9, #0x100
++	b	15f
++14:	add	x10, x9, #0x180
++15:	mov	w11, #16
++16:	ldr	x12, [x17], #8
++	str	x12, [x10], #8
++	subs	w11, w11, #1
++	b.ne	16b
++.Lv48_done:
+ 	str	w0, [x13, #0xb0]
+ 	movz	w10, #0x5a5a
+ 	movk	w10, #0x5a5a, lsl #16
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -80,7 +80,9 @@
+ extern pgd_t swapper_pg_dir[];
+ u64 v46_data_magic = 0x1122334455667788ULL;
+ u64 v46_bss_page[512] __aligned(4096);
+ u64 v46_page_pa = 1ULL;
+ static u64 *v46_page_ptr;
++static u64 *v48_hi_ptr;
++static u64 *v48_dma32_ptr;
+ 
+ static void v40_civac_range(const void *p, unsigned int sz)
+@@ -844,7 +846,67 @@
+ 						writel((u32)__dv, bc_base + 0x630U);
+ 						writel((u32)(__dv >> 32), bc_base + 0x634U);
+ 						writel((u32)__pv, bc_base + 0x638U);
+ 						writel((u32)(__pv >> 32), bc_base + 0x63cU);
++						{
++							u64 __hi_pa = 0ULL, __d32_pa = 0ULL;
++							u64 __lr = __s0pa ? READ_ONCE(*(u64 *)(__s0va + 0x90ULL)) : 0ULL;
++							unsigned int __w;
++							if (!v48_hi_ptr) {
++								unsigned long __rej[8] = { 0 };
++								unsigned int __ri = 0, __try;
++								for (__try = 0; __try < 8; __try++) {
++									u64 *__cand = (u64 *)get_zeroed_page(GFP_ATOMIC);
++									if (!__cand)
++										break;
++									if ((u64)virt_to_phys(__cand) >= 0x100000000ULL) {
++										v48_hi_ptr = __cand;
++										break;
++									}
++									__rej[__ri++] = (unsigned long)__cand;
++								}
++								if (!v48_hi_ptr && __ri > 0)
++									v48_hi_ptr = (u64 *)__rej[--__ri];
++								while (__ri > 0)
++									free_page(__rej[--__ri]);
++							}
++							if (!v48_dma32_ptr)
++								v48_dma32_ptr = (u64 *)get_zeroed_page(GFP_ATOMIC | GFP_DMA32);
++							if (v48_dma32_ptr) {
++								WRITE_ONCE(*v48_dma32_ptr, 0xd1d2d3d4e5e6e7e8ULL);
++								__d32_pa = (u64)virt_to_phys(v48_dma32_ptr);
++								v40_civac_range(v48_dma32_ptr, 64);
++							}
++							for (__w = 0; __w < 128; __w++)
++								writel(0x0U, bc_base + 0x700U + __w * 4U);
++							if (v48_hi_ptr) {
++								__hi_pa = (u64)virt_to_phys(v48_hi_ptr);
++								v48_hi_ptr[0] = 0x5634385f4d414749ULL;
++								v48_hi_ptr[1] = 0ULL;
++								v48_hi_ptr[2] = 0xa5a51234dead5678ULL;
++								v48_hi_ptr[3] = v46_page_pa;
++								v48_hi_ptr[4] = 0xb6b64321beef8765ULL;
++								v48_hi_ptr[5] = (u64)READ_ONCE(exynos9610_resume_flags);
++								v48_hi_ptr[6] = __d32_pa;
++								v48_hi_ptr[7] = 0xd1d2d3d4e5e6e7e8ULL;
++								v48_hi_ptr[8] = 0xc7c755aa99663311ULL;
++								v48_hi_ptr[9] = __s0pa;
++								v48_hi_ptr[10] = __lr;
++								v48_hi_ptr[11] = __l1pa;
++								v48_hi_ptr[12] = __l1;
++								v48_hi_ptr[13] = __l2pa;
++								v48_hi_ptr[14] = __l2;
++								v48_hi_ptr[15] = __va;
++								v40_civac_range(v48_hi_ptr, 512);
++								writel((u32)__hi_pa, bc_base + 0x700U);
++								writel((u32)(__hi_pa >> 32), bc_base + 0x704U);
++								writel((u32)__hi_pa, bc_base + 0x708U);
++								writel((u32)(__hi_pa >> 32), bc_base + 0x70cU);
++								writel((u32)__hi_pa, bc_base + 0x710U);
++								writel((u32)(__hi_pa >> 32), bc_base + 0x714U);
++							}
++							writel((u32)__d32_pa, bc_base + 0x718U);
++							writel((u32)(__d32_pa >> 32), bc_base + 0x71cU);
++						}
+ 					}
+ 				}
+ 				if (sleep_save_stash) {
+@@ -1212,3 +1274,45 @@
+ 			readl(bc_base + 0x674U), readl(bc_base + 0x670U),
+ 			readl(bc_base + 0x67cU), readl(bc_base + 0x678U));
++		pr_info("exynos9610-pm: v48a hi0=0x%08x%08x hi1=0x%08x%08x hi2=0x%08x%08x d32pa=0x%08x%08x passes=%u hi_ok=0x%08x\n",
++			readl(bc_base + 0x704U), readl(bc_base + 0x700U),
++			readl(bc_base + 0x70cU), readl(bc_base + 0x708U),
++			readl(bc_base + 0x714U), readl(bc_base + 0x710U),
++			readl(bc_base + 0x71cU), readl(bc_base + 0x718U),
++			readl(bc_base + 0x720U), readl(bc_base + 0x724U));
++		pr_info("exynos9610-pm: v48p1 mag=0x%08x cnt=%u eq=0x%08x neq=0x%08x nz=0x%08x pmu=%08x/%08x/%08x rst=%08x wk=%08x inf=%08x/%08x/%08x mp=%08x mid=%08x sctlr=%08x\n",
++			readl(bc_base + 0x740U), readl(bc_base + 0x77cU),
++			readl(bc_base + 0x744U), readl(bc_base + 0x748U),
++			readl(bc_base + 0x74cU), readl(bc_base + 0x750U),
++			readl(bc_base + 0x754U), readl(bc_base + 0x758U),
++			readl(bc_base + 0x75cU), readl(bc_base + 0x760U),
++			readl(bc_base + 0x764U), readl(bc_base + 0x768U),
++			readl(bc_base + 0x76cU), readl(bc_base + 0x770U),
++			readl(bc_base + 0x774U), readl(bc_base + 0x778U));
++		pr_info("exynos9610-pm: v48p1d d=0x%08x%08x pgpa=0x%08x%08x bss=0x%08x%08x d32=0x%08x%08x pgv=0x%08x%08x l1=0x%08x%08x l2=0x%08x%08x bc=%u rf=0x%08x\n",
++			readl(bc_base + 0x784U), readl(bc_base + 0x780U),
++			readl(bc_base + 0x78cU), readl(bc_base + 0x788U),
++			readl(bc_base + 0x794U), readl(bc_base + 0x790U),
++			readl(bc_base + 0x79cU), readl(bc_base + 0x798U),
++			readl(bc_base + 0x7a4U), readl(bc_base + 0x7a0U),
++			readl(bc_base + 0x7acU), readl(bc_base + 0x7a8U),
++			readl(bc_base + 0x7b4U), readl(bc_base + 0x7b0U),
++			readl(bc_base + 0x7b8U), readl(bc_base + 0x7bcU));
++		pr_info("exynos9610-pm: v48p2 mag=0x%08x cnt=%u eq=0x%08x neq=0x%08x nz=0x%08x pmu=%08x/%08x/%08x rst=%08x wk=%08x inf=%08x/%08x/%08x mp=%08x mid=%08x sctlr=%08x\n",
++			readl(bc_base + 0x7c0U), readl(bc_base + 0x7fcU),
++			readl(bc_base + 0x7c4U), readl(bc_base + 0x7c8U),
++			readl(bc_base + 0x7ccU), readl(bc_base + 0x7d0U),
++			readl(bc_base + 0x7d4U), readl(bc_base + 0x7d8U),
++			readl(bc_base + 0x7dcU), readl(bc_base + 0x7e0U),
++			readl(bc_base + 0x7e4U), readl(bc_base + 0x7e8U),
++			readl(bc_base + 0x7ecU), readl(bc_base + 0x7f0U),
++			readl(bc_base + 0x7f4U), readl(bc_base + 0x7f8U));
++		pr_info("exynos9610-pm: v48p2d d=0x%08x%08x pgpa=0x%08x%08x bss=0x%08x%08x d32=0x%08x%08x pgv=0x%08x%08x l1=0x%08x%08x l2=0x%08x%08x bc=%u rf=0x%08x\n",
++			readl(bc_base + 0x804U), readl(bc_base + 0x800U),
++			readl(bc_base + 0x80cU), readl(bc_base + 0x808U),
++			readl(bc_base + 0x814U), readl(bc_base + 0x810U),
++			readl(bc_base + 0x81cU), readl(bc_base + 0x818U),
++			readl(bc_base + 0x824U), readl(bc_base + 0x820U),
++			readl(bc_base + 0x82cU), readl(bc_base + 0x828U),
++			readl(bc_base + 0x834U), readl(bc_base + 0x830U),
++			readl(bc_base + 0x838U), readl(bc_base + 0x83cU));
+ 		pr_info("exynos9610-pm: vbar magic=0x%08x slot=%u esr=0x%08x%08x elr=0x%08x%08x far=0x%08x%08x spsr=0x%08x sctlr=0x%08x sp=0x%08x el=0x%x\n",
