@@ -400,6 +400,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v48b relocate latch out of sleep.S to keep vbar at 0x3f800
+        run: |
+          if [ -f los24_612_v48b_relocate_latch_keep_vbar.patch ]; then
+            git apply --check los24_612_v48b_relocate_latch_keep_vbar.patch
+            git apply los24_612_v48b_relocate_latch_keep_vbar.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v48b_relocate_latch_keep_vbar.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
