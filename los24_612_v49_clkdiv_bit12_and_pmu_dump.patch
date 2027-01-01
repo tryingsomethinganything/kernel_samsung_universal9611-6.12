@@ -1,14 +1,14 @@
 --- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
 +++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
-@@ -58,6 +58,7 @@
- static bool deep_apply_osc_div;
- static bool deep_apply_clkdiv;
+@@ -66,6 +66,7 @@
+ extern u32 exynos9610_last_pre_off;
  static bool deep_apply_hwacg;
-+static bool deep_apply_cseq_opt;
  static bool deep_clear_cpu0_cfg;
- static bool deep_skip_wkmask;
- static bool deep_use_psci_enter;
-@@ -80,9 +81,9 @@
++static bool deep_apply_cseq_opt;
+ static bool deep_cpu_off_affl1;
+ static bool deep_pre_cpu_off;
+ static bool deep_cl0_seq_off;
+@@ -435,9 +436,9 @@
  };
  
  static struct exynos9610_pm_aux clkdiv_aux[] = {
@@ -21,8 +21,7 @@
  };
  
  static struct exynos9610_pm_aux hwacg_aux[] = {
-@@ -400,7 +401,16 @@
- 		if (READ_ONCE(deep_apply_clkdiv))
+@@ -767,6 +768,15 @@
  			exynos9610_pm_aux_apply(clkdiv_aux, ARRAY_SIZE(clkdiv_aux));
  		if (READ_ONCE(deep_apply_hwacg))
  			exynos9610_pm_aux_apply(hwacg_aux, ARRAY_SIZE(hwacg_aux));
@@ -37,16 +36,16 @@
 +		}
  		if (!READ_ONCE(deep_skip_wkmask)) {
  			writel(READ_ONCE(deep_wkmask), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK);
- 			writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
-@@ -555,6 +565,7 @@
+ 			writel(READ_ONCE(deep_wkmask2), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
+@@ -1317,6 +1327,7 @@
  module_param(deep_apply_osc_div, bool, 0644);
  module_param(deep_apply_clkdiv, bool, 0644);
  module_param(deep_apply_hwacg, bool, 0644);
 +module_param(deep_apply_cseq_opt, bool, 0644);
  module_param(deep_clear_cpu0_cfg, bool, 0644);
- module_param(deep_skip_wkmask, bool, 0644);
- module_param(deep_use_psci_enter, bool, 0644);
-@@ -630,6 +641,25 @@
+ static int exynos9610_pm_set_affl1(const char *val,
+ 				   const struct kernel_param *kp)
+@@ -1645,6 +1656,25 @@
  		deep_registered = true;
  	}
  
