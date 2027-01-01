@@ -1,0 +1,74 @@
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -58,6 +58,7 @@
+ static bool deep_apply_osc_div;
+ static bool deep_apply_clkdiv;
+ static bool deep_apply_hwacg;
++static bool deep_apply_cseq_opt;
+ static bool deep_clear_cpu0_cfg;
+ static bool deep_skip_wkmask;
+ static bool deep_use_psci_enter;
+@@ -80,9 +81,9 @@
+ };
+ 
+ static struct exynos9610_pm_aux clkdiv_aux[] = {
+-	{ 0x10900000U, 0x0840U, 0x1ffU, 0x1U, 0x0000U, NULL }, /* CPUCL0_CLKDIV2PH */
+-	{ 0x10800000U, 0x0840U, 0x1ffU, 0x1U, 0x0000U, NULL }, /* CPUCL1_CLKDIV2PH */
+-	{ 0x11430000U, 0x0840U, 0x1ffU, 0x1U, 0x4064U, NULL }, /* G3D_CLKDIV2PH */
++	{ 0x10900000U, 0x0840U, 0x11ffU, 0x1001U, 0x0000U, NULL }, /* CPUCL0_CLKDIV2PH */
++	{ 0x10800000U, 0x0840U, 0x11ffU, 0x1001U, 0x0000U, NULL }, /* CPUCL1_CLKDIV2PH */
++	{ 0x11430000U, 0x0840U, 0x11ffU, 0x1001U, 0x4064U, NULL }, /* G3D_CLKDIV2PH */
+ };
+ 
+ static struct exynos9610_pm_aux hwacg_aux[] = {
+@@ -400,7 +401,16 @@
+ 		if (READ_ONCE(deep_apply_clkdiv))
+ 			exynos9610_pm_aux_apply(clkdiv_aux, ARRAY_SIZE(clkdiv_aux));
+ 		if (READ_ONCE(deep_apply_hwacg))
+ 			exynos9610_pm_aux_apply(hwacg_aux, ARRAY_SIZE(hwacg_aux));
++		if (READ_ONCE(deep_apply_cseq_opt)) {
++			u32 v = readl(pmu_base + 0x0208U);
++
++			v = (v & ~0xffff0000U) | 0x00ff0000U;
++			writel(v, pmu_base + 0x0208U);
++			v = readl(pmu_base + 0x0248U);
++			v = (v & ~0x1U) | 0x1U;
++			writel(v, pmu_base + 0x0248U);
++		}
+ 		if (!READ_ONCE(deep_skip_wkmask)) {
+ 			writel(READ_ONCE(deep_wkmask), pmu_base + EXYNOS9610_PMU_WAKEUP_MASK);
+ 			writel(0xffff00ffU, pmu_base + EXYNOS9610_PMU_WAKEUP_MASK2);
+@@ -555,6 +565,7 @@
+ module_param(deep_apply_osc_div, bool, 0644);
+ module_param(deep_apply_clkdiv, bool, 0644);
+ module_param(deep_apply_hwacg, bool, 0644);
++module_param(deep_apply_cseq_opt, bool, 0644);
+ module_param(deep_clear_cpu0_cfg, bool, 0644);
+ module_param(deep_skip_wkmask, bool, 0644);
+ module_param(deep_use_psci_enter, bool, 0644);
+@@ -630,6 +641,25 @@
+ 		deep_registered = true;
+ 	}
+ 
++	pr_info("exynos9610-pm: v49pmu osc=0x%08x oscdiv=0x%08x cseq=0x%08x/0x%08x cmif=0x%08x/0x%08x rst=0x%08x lpi=0x%08x psh=0x%08x cp=0x%08x gnss=0x%08x wlbt=0x%08x\n",
++		readl(pmu_base + 0x0c00U), readl(pmu_base + 0x0c14U),
++		readl(pmu_base + 0x0200U), readl(pmu_base + 0x0208U),
++		readl(pmu_base + 0x0240U), readl(pmu_base + 0x0248U),
++		readl(pmu_base + 0x0404U), readl(pmu_base + 0x0420U),
++		readl(pmu_base + 0x330cU), readl(pmu_base + 0x0038U),
++		readl(pmu_base + 0x0048U), readl(pmu_base + 0x0058U));
++	pr_info("exynos9610-pm: v49pmu2 inf=0x%08x/0x%08x/0x%08x wkm4=0x%08x eintm=0x%08x cl0=0x%08x/0x%08x nc0=0x%08x/0x%08x seq=0x%08x/0x%08x l2=0x%08x/0x%08x/0x%08x/0x%08x dwn=0x%08x/0x%08x/0x%08x/0x%08x g3d_cd=%x\n",
++		readl(pmu_base + 0x0800U), readl(pmu_base + 0x0804U),
++		readl(pmu_base + 0x0810U), readl(pmu_base + 0x061cU),
++		readl(pmu_base + 0x0650U), readl(pmu_base + 0x2000U),
++		readl(pmu_base + 0x2004U), readl(pmu_base + 0x2400U),
++		readl(pmu_base + 0x2404U), readl(pmu_base + 0x2488U),
++		readl(pmu_base + 0x1420U), readl(pmu_base + 0x2600U),
++		readl(pmu_base + 0x2608U), readl(pmu_base + 0x2620U),
++		readl(pmu_base + 0x2628U), readl(pmu_base + 0x8204U),
++		readl(pmu_base + 0x8210U), readl(pmu_base + 0x8224U),
++		readl(pmu_base + 0x8230U),
++		(clkdiv_aux[2].va && exynos9610_pm_pd_on(0x4064U)) ? readl(clkdiv_aux[2].va + clkdiv_aux[2].off) : 0U);
+ 	pr_info("exynos9610-pm: initialized (%u regions mapped, enable_deep=%d, l2opt=0x%08x/0x%08x, cpuopt=0x%08x/0x%08x, noncpu=0x%08x/0x%08x, oscdiv=0x%08x, conn=0x%08x)\n",
+ 		pm_nr_maps, deep_registered,
+ 		readl(pmu_base + 0x2608), readl(pmu_base + 0x2628),
