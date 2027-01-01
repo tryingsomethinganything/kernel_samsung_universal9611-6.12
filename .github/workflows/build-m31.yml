@@ -455,6 +455,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v53 UFS 128-byte bypass FMP PRDT patch
+        run: |
+          if [ -f los24_612_v53_ufs_fmp_128b_bypass.patch ]; then
+            git apply --check los24_612_v53_ufs_fmp_128b_bypass.patch
+            git apply los24_612_v53_ufs_fmp_128b_bypass.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v53_ufs_fmp_128b_bypass.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
