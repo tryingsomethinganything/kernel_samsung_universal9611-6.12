@@ -1,0 +1,302 @@
+--- a/kernel-6.12/drivers/cpufreq/exynos9610-cpuclk.c
++++ b/kernel-6.12/drivers/cpufreq/exynos9610-cpuclk.c
+@@ -114,6 +114,10 @@
+ 
+ static bool boost_only;
+ 
++static bool suspend_boot_floor = true;
++module_param(suspend_boot_floor, bool, 0644);
++MODULE_PARM_DESC(suspend_boot_floor, "Hold CPU clusters at least at boot freq/voltage across suspend");
++
+ static bool loud;
+ module_param(loud, bool, 0644);
+ MODULE_PARM_DESC(loud, "Log every rate change and rail write");
+@@ -824,7 +828,9 @@
+ 		policy->max = khz;
+ 	if (policy->min > policy->max)
+ 		policy->min = policy->max;
+-	policy->suspend_freq = policy->min;
++	policy->suspend_freq = suspend_boot_floor ?
++		clamp_t(unsigned int, c->boot_hz / 1000, policy->min, policy->max) :
++		policy->min;
+ }
+ 
+ static s32 cpucl_mif_floor_khz(unsigned int id, unsigned long cpu_khz)
+@@ -954,6 +960,44 @@
+ 	cpufreq_register_em_with_opp(policy);
+ }
+ 
++static int cpucl_cpufreq_suspend(struct cpufreq_policy *policy)
++{
++	struct exynos9610_cpucl *c = cpucl_for_cpu(policy->cpu);
++	unsigned int boot_uv;
++	int ret;
++
++	if (!c || !suspend_boot_floor)
++		return cpufreq_generic_suspend(policy);
++
++	cancel_delayed_work_sync(&c->rail_work);
++	c->pending_uv = 0;
++
++	policy->suspend_freq = clamp_t(unsigned int, c->boot_hz / 1000,
++				       policy->min, policy->max);
++	ret = cpufreq_generic_suspend(policy);
++
++	cancel_delayed_work_sync(&c->rail_work);
++	c->pending_uv = 0;
++
++	if (volt_scale && c->acpm && c->buck_reg) {
++		boot_uv = cpucl_rail_uv(c, cpucl_uvolt_for(c, c->boot_hz));
++		if (boot_uv) {
++			guard(mutex)(&c->lock);
++			if (c->applied_uv < boot_uv) {
++				int bret = cpucl_buck_set(c, boot_uv, true);
++
++				if (bret >= 0) {
++					c->applied_uv = boot_uv;
++					if (bret)
++						c->n_rail++;
++				}
++			}
++		}
++	}
++
++	return ret;
++}
++
+ static struct cpufreq_driver cpucl_cpufreq_driver = {
+ 	.name		= "exynos9610-cpu",
+ 	.init		= cpucl_cpufreq_init,
+@@ -962,7 +1006,7 @@
+ 	.target_index	= cpucl_cpufreq_target,
+ 	.get		= cpucl_cpufreq_get,
+ 	.register_em	= cpucl_register_em,
+-	.suspend	= cpufreq_generic_suspend,
++	.suspend	= cpucl_cpufreq_suspend,
+ 	.flags		= CPUFREQ_IS_COOLING_DEV,
+ };
+ 
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -68,6 +68,12 @@
+ static bool deep_apply_hwacg;
+ static bool deep_clear_cpu0_cfg;
+ static bool deep_apply_cseq_opt;
++static bool deep_apply_lpm_pmu;
++static bool deep_apply_lpm_hchgen;
++static bool deep_apply_lpm_ppmu;
++static bool deep_usb_on;
++static bool deep_skip_cseq_in_enter;
++static bool deep_skip_cmif_in_enter;
+ static bool deep_cpu_off_affl1;
+ static bool deep_pre_cpu_off;
+ static bool deep_cl0_seq_off;
+@@ -504,6 +510,90 @@
+ 	void __iomem *va;
+ };
+ 
++/* Missing 4.14 pmucal_lpm_init[] always-on PMU alive registers */
++static struct exynos9610_pm_aux lpm_pmu_aux[] = {
++	{ EXYNOS9610_PMU_BASE, 0x0148U, 0x1U, 0x1U, 0x0000U, NULL }, /* CENTRAL_SEQ_SHUB_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x2c88U, 0x3U, 0x2U, 0x0000U, NULL }, /* TOP_PWR_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x2ca8U, 0x3U, 0x2U, 0x0000U, NULL }, /* TOP_PWR_MIF_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x2cc8U, 0x3U, 0x2U, 0x0000U, NULL }, /* TOP_PWR_APM_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x2ce8U, 0x3U, 0x2U, 0x0000U, NULL }, /* TOP_PWR_SHUB_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4008U, 0x3U, 0x2U, 0x0000U, NULL }, /* DISPAUD_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4028U, 0x3U, 0x2U, 0x0000U, NULL }, /* CAM_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4048U, 0x3U, 0x2U, 0x0000U, NULL }, /* G2D_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4068U, 0x1U, 0x1U, 0x0000U, NULL }, /* G3D_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4088U, 0x3U, 0x2U, 0x0000U, NULL }, /* ISP_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x40a8U, 0x3U, 0x2U, 0x0000U, NULL }, /* MFC_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x40c8U, 0x3U, 0x2U, 0x0000U, NULL }, /* USB_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x40e8U, 0x3U, 0x2U, 0x0000U, NULL }, /* VIPX1_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x3408U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_TOP_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x3428U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_MIF_TOP_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x3448U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_APM_TOP_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x3468U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_HOSTIRAM_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x3488U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_SHUB_TOP0_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x34a8U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_SHUB_TOP1_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4a08U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_DISPAUD_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4a28U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_CAM_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4a48U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_G2D_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4a68U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_G3D_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4a88U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_ISP_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4aa8U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_MFC_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4ac8U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_USB_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x4ae8U, 0x3U, 0x2U, 0x0000U, NULL }, /* MEMORY_VIPX1_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x371cU, 0xfffffU, 0x0U, 0x0000U, NULL }, /* TCXO_DURATION3 */
++	{ EXYNOS9610_PMU_BASE, 0x361cU, 0xfffffU, 0x1200U, 0x0000U, NULL }, /* EXT_REGULATOR_SUB_DURATION3 */
++	{ EXYNOS9610_PMU_BASE, 0x363cU, 0xfffffU, 0x1200U, 0x0000U, NULL }, /* EXT_REGULATOR_MAIN_DURATION3 */
++	{ EXYNOS9610_PMU_BASE, 0x365cU, 0xfffffU, 0x900U, 0x0000U, NULL }, /* EXT_REGULATOR_CON_DURATION3 */
++	{ EXYNOS9610_PMU_BASE, 0x12c8U, 0x1U, 0x0U, 0x0000U, NULL }, /* EXT_REGULATOR_CON */
++	{ EXYNOS9610_PMU_BASE, 0x0120U, 0x7U, 0x7U, 0x0000U, NULL }, /* UP_SCHEDULER */
++	{ EXYNOS9610_PMU_BASE, 0x0420U, 0xffff0001U, 0x00200001U, 0x0000U, NULL }, /* RESET_LPI_TIMEOUT */
++	{ EXYNOS9610_PMU_BASE, 0x3928U, 0x1U, 0x0U, 0x0000U, NULL }, /* CLEANY_BUS_CP_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x3a28U, 0x1U, 0x0U, 0x0000U, NULL }, /* CLEANY_BUS_GNSS_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x3b28U, 0x1U, 0x0U, 0x0000U, NULL }, /* CLEANY_BUS_WLBT_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x39c8U, 0x1U, 0x1U, 0x0000U, NULL }, /* CP_DUMP_PC_OPTION */
++	{ EXYNOS9610_PMU_BASE, 0x39d8U, 0xff00U, 0x0f00U, 0x0000U, NULL }, /* CP_DUMP_PC_DURATION2 */
++	{ EXYNOS9610_PMU_BASE, 0x8204U, 0x8000U, 0x8000U, 0x0000U, NULL }, /* SOC_DOWN_IRQ_OPTION1 */
++	{ EXYNOS9610_PMU_BASE, 0x8210U, 0x4U, 0x4U, 0x0000U, NULL }, /* SOC_UP_IRQ_OPTION0 */
++	{ EXYNOS9610_PMU_BASE, 0x8224U, 0x8000U, 0x8000U, 0x0000U, NULL }, /* MIF_DOWN_IRQ_OPTION1 */
++	{ EXYNOS9610_PMU_BASE, 0x8230U, 0x4U, 0x4U, 0x0000U, NULL }, /* MIF_UP_IRQ_OPTION0 */
++	{ EXYNOS9610_PMU_BASE, 0x0418U, 0x1U, 0x1U, 0x0000U, NULL }, /* WDTRESET_LPI */
++	{ EXYNOS9610_PMU_BASE, 0x10a8U, 0x1U, 0x1U, 0x0000U, NULL }, /* DIS_IRQ_AUD_CA7_LOCAL */
++	{ EXYNOS9610_PMU_BASE, 0x0040U, 0x100000U, 0x0U, 0x0000U, NULL }, /* GNSS_CTRL_NS[20] */
++	{ EXYNOS9610_PMU_BASE, 0x0050U, 0x100000U, 0x0U, 0x0000U, NULL }, /* WLBT_CTRL_NS[20] */
++	{ EXYNOS9610_PMU_BASE, 0x0c1cU, 0x10U, 0x10U, 0x0000U, NULL }, /* CTRL_REFCLK_PMU[4] */
++	{ EXYNOS9610_PMU_BASE, 0x0c18U, 0x10U, 0x10U, 0x0000U, NULL }, /* CTRL_REFCLK_OSC[4] */
++	{ EXYNOS9610_PMU_BASE, 0x0900U, 0x1U, 0x1U, 0x0000U, NULL }, /* PMU_SPARE0[0] */
++	{ EXYNOS9610_PMU_BASE, 0x0740U, 0x300000U, 0x100000U, 0x0000U, NULL }, /* PPC_CPUCL0[21:20] */
++};
++
++/* Missing 4.14 pmucal_lpm_init[] CMU HCHGEN + always-on SYSREG HWACG */
++static struct exynos9610_pm_aux lpm_hchgen_aux[] = {
++	{ 0x12100000U, 0x0850U, 0x1U, 0x1U, 0x0000U, NULL }, /* CMU_HCHGEN_CLKMUX */
++	{ 0x10400000U, 0x0850U, 0x1U, 0x1U, 0x0000U, NULL }, /* MIF0_HCHGEN_CLKMUX */
++	{ 0x10500000U, 0x0850U, 0x1U, 0x1U, 0x0000U, NULL }, /* MIF1_HCHGEN_CLKMUX */
++	{ 0x120f0000U, 0x0850U, 0x1U, 0x1U, 0x0000U, NULL }, /* CORE_HCHGEN_CLKMUX_GIC */
++	{ 0x10900000U, 0x0850U, 0x1U, 0x1U, 0x0000U, NULL }, /* CPUCL0_HCHGEN_CLKMUX */
++	{ 0x10800000U, 0x0850U, 0x1U, 0x1U, 0x0000U, NULL }, /* CPUCL1_HCHGEN_CLKMUX */
++	{ 0x14980000U, 0x0840U, 0x1U, 0x1U, 0x4004U, NULL }, /* DISPAUD_HCHGEN_CLKMUX */
++	{ 0x11810000U, 0x0104U, U32_MAX, U32_MAX, 0x0000U, NULL }, /* SYSREG_APM */
++	{ 0x12010000U, 0x0104U, U32_MAX, U32_MAX, 0x0000U, NULL }, /* SYSREG_CORE */
++	{ 0x10910000U, 0x0104U, U32_MAX, U32_MAX, 0x0000U, NULL }, /* SYSREG_CPUCL0 */
++	{ 0x10810000U, 0x0104U, U32_MAX, U32_MAX, 0x0000U, NULL }, /* SYSREG_CPUCL1 */
++	{ 0x13410000U, 0x0104U, U32_MAX, U32_MAX, 0x0000U, NULL }, /* SYSREG_FSYS */
++	{ 0x10410000U, 0x0104U, U32_MAX, U32_MAX, 0x0000U, NULL }, /* SYSREG_MIF0 */
++	{ 0x10510000U, 0x0104U, U32_MAX, U32_MAX, 0x0000U, NULL }, /* SYSREG_MIF1 */
++	{ 0x10010000U, 0x0104U, U32_MAX, U32_MAX, 0x0000U, NULL }, /* SYSREG_PERI */
++	{ 0x11810000U, 0x0108U, U32_MAX, 0x0U,    0x0000U, NULL }, /* SYSREG_APM */
++	{ 0x12010000U, 0x0108U, U32_MAX, 0x0U,    0x0000U, NULL }, /* SYSREG_CORE */
++	{ 0x10910000U, 0x0108U, U32_MAX, 0x0U,    0x0000U, NULL }, /* SYSREG_CPUCL0 */
++	{ 0x10810000U, 0x0108U, U32_MAX, 0x0U,    0x0000U, NULL }, /* SYSREG_CPUCL1 */
++};
++
++/* Missing 4.14 pmucal_lpm_init[] QCH_CON_PPMU_ACE_CPUCL0/1_QCH */
++static struct exynos9610_pm_aux lpm_ppmu_aux[] = {
++	{ 0x120f3000U, 0x01ccU, 0x7U, 0x6U, 0x0000U, NULL }, /* QCH_CON_PPMU_ACE_CPUCL0_QCH */
++	{ 0x120f3000U, 0x01d0U, 0x7U, 0x6U, 0x0000U, NULL }, /* QCH_CON_PPMU_ACE_CPUCL1_QCH */
++};
++
+ static struct exynos9610_pm_aux clkdiv_aux[] = {
+ 	{ 0x10900000U, 0x0840U, 0x11ffU, 0x1001U, 0x0000U, NULL }, /* CPUCL0_CLKDIV2PH */
+ 	{ 0x10800000U, 0x0840U, 0x11ffU, 0x1001U, 0x0000U, NULL }, /* CPUCL1_CLKDIV2PH */
+@@ -773,6 +863,30 @@
+ 				     s->offset == 0x0638U))
+ 					break;
+ 			}
++			if (s->base_pa == EXYNOS9610_PMU_BASE && track_step) {
++				if (READ_ONCE(deep_skip_cseq_in_enter) &&
++				    s->offset == 0x0200U &&
++				    (s->mask & BIT(16)) &&
++				    !(s->value & BIT(16)))
++					break;
++				if (READ_ONCE(deep_skip_cmif_in_enter) &&
++				    s->offset == 0x0240U &&
++				    (s->mask & BIT(16)) &&
++				    !(s->value & BIT(16)))
++					break;
++				if (READ_ONCE(deep_usb_on) &&
++				    (s->offset == 0x1518U ||
++				     s->offset == 0x1598U ||
++				     (s->offset == 0x40c8U &&
++				      (s->mask & BIT(30))))) {
++					struct exynos9610_pm_seq u = *s;
++
++					u.value = (s->offset == 0x40c8U) ?
++						BIT(30) : 0x3U;
++					exynos9610_pm_write(&u);
++					break;
++				}
++			}
+ 			exynos9610_pm_write(s);
+ 			break;
+ 		default:
+@@ -833,6 +947,12 @@
+ 			v = (v & ~0x3ffU) | 0xffU;
+ 			writel(v, pmu_base + 0x0c14);
+ 		}
++		if (READ_ONCE(deep_apply_lpm_pmu))
++			exynos9610_pm_aux_apply(lpm_pmu_aux, ARRAY_SIZE(lpm_pmu_aux));
++		if (READ_ONCE(deep_apply_lpm_hchgen))
++			exynos9610_pm_aux_apply(lpm_hchgen_aux, ARRAY_SIZE(lpm_hchgen_aux));
++		if (READ_ONCE(deep_apply_lpm_ppmu))
++			exynos9610_pm_aux_apply(lpm_ppmu_aux, ARRAY_SIZE(lpm_ppmu_aux));
+ 		if (READ_ONCE(deep_apply_clkdiv))
+ 			exynos9610_pm_aux_apply(clkdiv_aux, ARRAY_SIZE(clkdiv_aux));
+ 		if (READ_ONCE(deep_apply_hwacg))
+@@ -1635,6 +1755,12 @@
+ module_param(deep_apply_clkdiv, bool, 0644);
+ module_param(deep_apply_hwacg, bool, 0644);
+ module_param(deep_apply_cseq_opt, bool, 0644);
++module_param(deep_apply_lpm_pmu, bool, 0644);
++module_param(deep_apply_lpm_hchgen, bool, 0644);
++module_param(deep_apply_lpm_ppmu, bool, 0644);
++module_param(deep_usb_on, bool, 0644);
++module_param(deep_skip_cseq_in_enter, bool, 0644);
++module_param(deep_skip_cmif_in_enter, bool, 0644);
+ module_param(deep_clear_cpu0_cfg, bool, 0644);
+ static int exynos9610_pm_set_affl1(const char *val,
+ 				   const struct kernel_param *kp)
+@@ -1737,6 +1863,14 @@
+ 
+ 	exynos9610_pm_aux_map(clkdiv_aux, ARRAY_SIZE(clkdiv_aux));
+ 	exynos9610_pm_aux_map(hwacg_aux, ARRAY_SIZE(hwacg_aux));
++	{
++		size_t j;
++
++		for (j = 0; j < ARRAY_SIZE(lpm_pmu_aux); j++)
++			lpm_pmu_aux[j].va = pmu_base;
++	}
++	exynos9610_pm_aux_map(lpm_hchgen_aux, ARRAY_SIZE(lpm_hchgen_aux));
++	exynos9610_pm_aux_map(lpm_ppmu_aux, ARRAY_SIZE(lpm_ppmu_aux));
+ 	gpa_base = ioremap(0x11850000U, 0x1000U);
+ 	bc_base = ioremap(0xf9f1f000U, 0x1000U);
+ 	v54_mct_base = ioremap(0x10040000U, 0x800U);
+@@ -2079,6 +2213,45 @@
+ 		readl(pmu_base + 0x8210U), readl(pmu_base + 0x8224U),
+ 		readl(pmu_base + 0x8230U),
+ 		(clkdiv_aux[2].va && exynos9610_pm_pd_on(0x4064U)) ? readl(clkdiv_aux[2].va + clkdiv_aux[2].off) : 0U);
++	pr_info("exynos9610-pm: v55pmu dur=0x%x/0x%x/0x%x/0x%x econ=0x%x up=0x%x shopt=0x%x wdt=0x%x aud=0x%x cb=0x%x/0x%x/0x%x cpd=0x%x/0x%x ns=0x%x/0x%x ref=0x%x/0x%x sp0=0x%x ppc=0x%x\n",
++		readl(pmu_base + 0x371cU), readl(pmu_base + 0x361cU),
++		readl(pmu_base + 0x363cU), readl(pmu_base + 0x365cU),
++		readl(pmu_base + 0x12c8U), readl(pmu_base + 0x0120U),
++		readl(pmu_base + 0x0148U), readl(pmu_base + 0x0418U),
++		readl(pmu_base + 0x10a8U), readl(pmu_base + 0x3928U),
++		readl(pmu_base + 0x3a28U), readl(pmu_base + 0x3b28U),
++		readl(pmu_base + 0x39c8U), readl(pmu_base + 0x39d8U),
++		readl(pmu_base + 0x0040U), readl(pmu_base + 0x0050U),
++		readl(pmu_base + 0x0c1cU), readl(pmu_base + 0x0c18U),
++		readl(pmu_base + 0x0900U), readl(pmu_base + 0x0740U));
++	pr_info("exynos9610-pm: v55opt top=0x%x/0x%x/0x%x/0x%x pd=%x/%x/%x/%x/%x/%x/%x/%x mem=%x/%x/%x/%x/%x/%x/%x/%x/%x/%x/%x/%x/%x/%x sh=%x/%x/%x/%x/%x/%x\n",
++		readl(pmu_base + 0x2c88U), readl(pmu_base + 0x2ca8U),
++		readl(pmu_base + 0x2cc8U), readl(pmu_base + 0x2ce8U),
++		readl(pmu_base + 0x4008U) & 3U, readl(pmu_base + 0x4028U) & 3U,
++		readl(pmu_base + 0x4048U) & 3U, readl(pmu_base + 0x4068U) & 3U,
++		readl(pmu_base + 0x4088U) & 3U, readl(pmu_base + 0x40a8U) & 3U,
++		readl(pmu_base + 0x40c8U) & 3U, readl(pmu_base + 0x40e8U) & 3U,
++		readl(pmu_base + 0x3408U) & 3U, readl(pmu_base + 0x3428U) & 3U,
++		readl(pmu_base + 0x3448U) & 3U, readl(pmu_base + 0x3468U) & 3U,
++		readl(pmu_base + 0x3488U) & 3U, readl(pmu_base + 0x34a8U) & 3U,
++		readl(pmu_base + 0x4a08U) & 3U, readl(pmu_base + 0x4a28U) & 3U,
++		readl(pmu_base + 0x4a48U) & 3U, readl(pmu_base + 0x4a68U) & 3U,
++		readl(pmu_base + 0x4a88U) & 3U, readl(pmu_base + 0x4aa8U) & 3U,
++		readl(pmu_base + 0x4ac8U) & 3U, readl(pmu_base + 0x4ae8U) & 3U,
++		readl(pmu_base + 0x110cU), readl(pmu_base + 0x119cU),
++		readl(pmu_base + 0x11b0U), readl(pmu_base + 0x1290U),
++		readl(pmu_base + 0x1294U), readl(pmu_base + 0x13a4U));
++	pr_info("exynos9610-pm: v55hch cmu=%x mif=%x/%x core=%x cl=%x/%x ppmu=0x%x/0x%x usb=0x%x/0x%x/0x%x\n",
++		lpm_hchgen_aux[0].va ? readl(lpm_hchgen_aux[0].va + 0x0850U) : 0U,
++		lpm_hchgen_aux[1].va ? readl(lpm_hchgen_aux[1].va + 0x0850U) : 0U,
++		lpm_hchgen_aux[2].va ? readl(lpm_hchgen_aux[2].va + 0x0850U) : 0U,
++		lpm_hchgen_aux[3].va ? readl(lpm_hchgen_aux[3].va + 0x0850U) : 0U,
++		lpm_hchgen_aux[4].va ? readl(lpm_hchgen_aux[4].va + 0x0850U) : 0U,
++		lpm_hchgen_aux[5].va ? readl(lpm_hchgen_aux[5].va + 0x0850U) : 0U,
++		lpm_ppmu_aux[0].va ? readl(lpm_ppmu_aux[0].va + 0x01ccU) : 0U,
++		lpm_ppmu_aux[1].va ? readl(lpm_ppmu_aux[1].va + 0x01d0U) : 0U,
++		readl(pmu_base + 0x1518U), readl(pmu_base + 0x1598U),
++		readl(pmu_base + 0x40c8U));
+ 	pr_info("exynos9610-pm: initialized (%u regions mapped, enable_deep=%d, l2opt=0x%08x/0x%08x, cpuopt=0x%08x/0x%08x, noncpu=0x%08x/0x%08x, oscdiv=0x%08x, conn=0x%08x)\n",
+ 		pm_nr_maps, deep_registered,
+ 		readl(pmu_base + 0x2608), readl(pmu_base + 0x2628),
