@@ -554,14 +554,14 @@ jobs:
             exit 1
           fi
 
-      - name: Apply v63 skip CHUB probe at boot patch
+      - name: Apply v64 low-risk awake power fixes (UFS pm_qos/rpm param, SD LDO2/35, pd_mfc; CHUB restored)
         run: |
-          if [ -f los24_612_v63_skip_chub_probe.patch ]; then
-            git apply --check los24_612_v63_skip_chub_probe.patch
-            git apply los24_612_v63_skip_chub_probe.patch
+          if [ -f los24_612_v64_low_risk_power_fixes.patch ]; then
+            git apply --check los24_612_v64_low_risk_power_fixes.patch
+            git apply los24_612_v64_low_risk_power_fixes.patch
             git diff --stat
           else
-            echo "ERROR: los24_612_v63_skip_chub_probe.patch not found in repo root"
+            echo "ERROR: los24_612_v64_low_risk_power_fixes.patch not found in repo root"
             exit 1
           fi
 
