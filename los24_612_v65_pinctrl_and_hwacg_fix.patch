@@ -1,0 +1,107 @@
+diff --git a/kernel-6.12/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c b/kernel-6.12/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c
+--- a/kernel-6.12/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c
++++ b/kernel-6.12/drivers/pinctrl/samsung/pinctrl-exynos-arm64.c
+@@ -742,9 +742,7 @@
+ 		/* pin-controller instance 5 SHUB data */
+ 		.pin_banks	= exynos9610_pin_banks5,
+ 		.nr_banks	= ARRAY_SIZE(exynos9610_pin_banks5),
+-		.eint_gpio_init = exynos_eint_gpio_init,
+-		.suspend	= gs101_pinctrl_suspend,
+-		.resume		= gs101_pinctrl_resume,
++		/* Match 4.14: SHUB eint/suspend/resume disabled */
+ 	},
+ };
+ 
+diff --git a/kernel-6.12/drivers/pinctrl/samsung/pinctrl-exynos.c b/kernel-6.12/drivers/pinctrl/samsung/pinctrl-exynos.c
+--- a/kernel-6.12/drivers/pinctrl/samsung/pinctrl-exynos.c
++++ b/kernel-6.12/drivers/pinctrl/samsung/pinctrl-exynos.c
+@@ -440,7 +440,14 @@
+ 	struct irq_chip *chip = irq_data_get_irq_chip(irqd);
+ 	struct exynos_irq_chip *our_chip = to_exynos_irq_chip(chip);
+ 	struct samsung_pin_bank *bank = irq_data_get_irq_chip_data(irqd);
+-	unsigned long bit = 1UL << (2 * bank->eint_offset + irqd->hwirq);
++	unsigned int shift = 2 * bank->eint_offset + irqd->hwirq;
++	unsigned long bit;
++
++	if (!bank->drvdata->retention_ctrl ||
++	    !bank->drvdata->retention_ctrl->priv || shift >= 32)
++		return 0;
++
++	bit = 1UL << shift;
+ 
+ 	pr_info("wake %s for irq %u (%s-%lu)\n", on ? "enabled" : "disabled",
+ 		irqd->irq, bank->name, irqd->hwirq);
+@@ -854,7 +861,8 @@
+ 				 bank->name, save->eint_fltcon1);
+ 		pr_debug("%s: save    mask %#010x\n",
+ 			 bank->name, save->eint_mask);
+-	} else if (bank->eint_type == EINT_TYPE_WKUP) {
++	} else if (bank->eint_type == EINT_TYPE_WKUP ||
++		   bank->eint_type == EINT_TYPE_WKUP_MUX) {
+ 		exynos_set_wakeup(bank);
+ 	}
+ }
+diff --git a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -77,6 +77,7 @@
+ static bool deep_skip_cmif_in_enter;
+ static bool deep_aud_on;
+ static bool deep_keep_mfc_vipx;
++static bool deep_apply_lpm_sysreg;
+ static bool deep_keep_all_pd;
+ static bool deep_skip_clkstop_pd;
+ static bool deep_skip_ppmu_ace;
+@@ -595,6 +596,22 @@
+ 	{ 0x120f3000U, 0x01ccU, 0x7U, 0x6U, 0x0000U, NULL }, /* QCH_CON_PPMU_ACE_CPUCL0_QCH */
+ 	{ 0x120f3000U, 0x01d0U, 0x7U, 0x6U, 0x0000U, NULL }, /* QCH_CON_PPMU_ACE_CPUCL1_QCH */
+ };
++
++/* Missing 4.14 pmucal_lpm_init[] SYSREG HWACG + MIF CG_CONTROL (live mismatch) */
++static struct exynos9610_pm_aux lpm_sysreg_aux[] = {
++	{ 0x14810000U, 0x0104U, U32_MAX, U32_MAX, 0x4004U, NULL }, /* SYSREG_DISPAUD */
++	{ 0x14810000U, 0x0108U, U32_MAX, 0x0U,    0x4004U, NULL }, /* SYSREG_DISPAUD */
++	{ 0x12c10000U, 0x0104U, U32_MAX, U32_MAX, 0x40a4U, NULL }, /* SYSREG_MFC */
++	{ 0x12c10000U, 0x0108U, U32_MAX, 0x0U,    0x40a4U, NULL }, /* SYSREG_MFC */
++	{ 0x13010000U, 0x0104U, U32_MAX, U32_MAX, 0x40c4U, NULL }, /* SYSREG_USB */
++	{ 0x10440000U, 0x001cU, U32_MAX, U32_MAX, 0x0000U, NULL }, /* MIF0 CG_CONTROL */
++	{ 0x10540000U, 0x001cU, U32_MAX, U32_MAX, 0x0000U, NULL }, /* MIF1 CG_CONTROL */
++};
++
++static struct exynos9610_pm_aux lpm_shub_sysreg_aux[] = {
++	{ 0x11010000U, 0x0104U, U32_MAX, U32_MAX, 0x0000U, NULL }, /* SYSREG_SHUB */
++	{ 0x11010000U, 0x0108U, U32_MAX, 0x0U,    0x0000U, NULL }, /* SYSREG_SHUB */
++};
+ 
+ static struct exynos9610_pm_aux clkdiv_aux[] = {
+ 	{ 0x10900000U, 0x0840U, 0x11ffU, 0x1001U, 0x0000U, NULL }, /* CPUCL0_CLKDIV2PH */
+@@ -985,6 +1002,13 @@
+ 			exynos9610_pm_aux_apply(lpm_hchgen_aux, ARRAY_SIZE(lpm_hchgen_aux));
+ 		if (READ_ONCE(deep_apply_lpm_ppmu))
+ 			exynos9610_pm_aux_apply(lpm_ppmu_aux, ARRAY_SIZE(lpm_ppmu_aux));
++		if (READ_ONCE(deep_apply_lpm_sysreg)) {
++			exynos9610_pm_aux_apply(lpm_sysreg_aux,
++						ARRAY_SIZE(lpm_sysreg_aux));
++			if (pmu_base && (readl(pmu_base + 0x2c64U) & 0x7U) == 0x7U)
++				exynos9610_pm_aux_apply(lpm_shub_sysreg_aux,
++							ARRAY_SIZE(lpm_shub_sysreg_aux));
++		}
+ 		if (READ_ONCE(deep_apply_clkdiv))
+ 			exynos9610_pm_aux_apply(clkdiv_aux, ARRAY_SIZE(clkdiv_aux));
+ 		if (READ_ONCE(deep_apply_hwacg))
+@@ -1838,6 +1862,7 @@
+ module_param(deep_skip_cmif_in_enter, bool, 0644);
+ module_param(deep_aud_on, bool, 0644);
+ module_param(deep_keep_mfc_vipx, bool, 0644);
++module_param(deep_apply_lpm_sysreg, bool, 0644);
+ module_param(deep_keep_all_pd, bool, 0644);
+ module_param(deep_skip_clkstop_pd, bool, 0644);
+ module_param(deep_skip_ppmu_ace, bool, 0644);
+@@ -1910,5 +1935,7 @@
+ 	exynos9610_pm_aux_map(lpm_hchgen_aux, ARRAY_SIZE(lpm_hchgen_aux));
+ 	exynos9610_pm_aux_map(lpm_ppmu_aux, ARRAY_SIZE(lpm_ppmu_aux));
++	exynos9610_pm_aux_map(lpm_sysreg_aux, ARRAY_SIZE(lpm_sysreg_aux));
++	exynos9610_pm_aux_map(lpm_shub_sysreg_aux, ARRAY_SIZE(lpm_shub_sysreg_aux));
+ 	gpa_base = ioremap(0x11850000U, 0x1000U);
+ 	bc_base = ioremap(0xf9f1f000U, 0x1000U);
+ 	v54_mct_base = ioremap(0x10040000U, 0x800U);
