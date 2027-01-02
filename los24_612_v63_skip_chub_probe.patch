@@ -1,0 +1,24 @@
+--- a/kernel-6.12/drivers/staging/nanohub/chub.c
++++ b/kernel-6.12/drivers/staging/nanohub/chub.c
+@@ -1737,6 +1737,10 @@
+ }
+ #endif
+ 
++static bool v63_skip_chub = true;
++module_param_named(skip_chub, v63_skip_chub, bool, 0444);
++MODULE_PARM_DESC(skip_chub, "Skip CHUB/nanohub-ipc probe at boot for deep-sleep isolation");
++
+ static int contexthub_ipc_probe(struct platform_device *pdev)
+ {
+ 	struct contexthub_ipc_info *chub;
+@@ -1746,6 +1750,10 @@
+ #ifdef CONFIG_CHRE_SENSORHUB_HAL
+ 	struct iio_dev *iio_dev;
+ #endif
++	if (v63_skip_chub) {
++		dev_info(&pdev->dev, "chub-v63: skipping nanohub-ipc probe (skip_chub=1)\n");
++		return -ENODEV;
++	}
+ 	chub = chub_dbg_get_memory(DBG_NANOHUB_DD_AREA);
+ 	if (!chub) {
+ 		chub =
