@@ -1,0 +1,42 @@
+diff --git a/kernel-6.12/arch/arm64/boot/dts/exynos/exynos9611.dtsi b/kernel-6.12/arch/arm64/boot/dts/exynos/exynos9611.dtsi
+--- a/kernel-6.12/arch/arm64/boot/dts/exynos/exynos9611.dtsi
++++ b/kernel-6.12/arch/arm64/boot/dts/exynos/exynos9611.dtsi
+@@ -1614,6 +1614,7 @@
+ 		reg = <0x0 0x118640a0 0x20>;
+ 		#power-domain-cells = <0>;
+ 		samsung,tzpc-addr = <0x12c10204>;
++		samsung,always-on;
+ 	};
+ 
+ 	sysmmu_mfc0: iommu@12c70000 {
+diff --git a/kernel-6.12/drivers/phy/samsung/phy-exynos5-usbdrd.c b/kernel-6.12/drivers/phy/samsung/phy-exynos5-usbdrd.c
+--- a/kernel-6.12/drivers/phy/samsung/phy-exynos5-usbdrd.c
++++ b/kernel-6.12/drivers/phy/samsung/phy-exynos5-usbdrd.c
+@@ -137,6 +137,10 @@
+ #define LINKCTRL_FORCE_RXELECIDLE		BIT(18)
+ #define LINKCTRL_FORCE_PHYSTATUS		BIT(17)
+ #define LINKCTRL_FORCE_PIPE_EN			BIT(16)
++#define LINKCTRL_DIS_QACT_LINKGATE		BIT(12)
++#define LINKCTRL_DIS_QACT_ID0			BIT(11)
++#define LINKCTRL_DIS_QACT_VBUS_VALID		BIT(10)
++#define LINKCTRL_DIS_QACT_BVALID		BIT(9)
+ #define LINKCTRL_FORCE_QACT			BIT(8)
+ #define LINKCTRL_BUS_FILTER_BYPASS(_x)		((_x) << 4)
+ 
+@@ -1285,6 +1289,16 @@
+ 	reg &= ~CLKRST_LINK_SW_RST;
+ 	writel(reg, regs_base + EXYNOS850_DRD_CLKRST);
+ 
++	if (of_device_is_compatible(phy_drd->dev->of_node,
++				    "samsung,exynos9610-usbdrd-phy")) {
++		/* Match 4.14 exynos_cal_usbphy_q_ch(regs_base, 0) */
++		reg = readl(regs_base + EXYNOS850_DRD_LINKCTRL);
++		reg &= ~LINKCTRL_FORCE_QACT;
++		reg |= LINKCTRL_DIS_QACT_ID0 | LINKCTRL_DIS_QACT_VBUS_VALID |
++		       LINKCTRL_DIS_QACT_BVALID | LINKCTRL_DIS_QACT_LINKGATE;
++		writel(reg, regs_base + EXYNOS850_DRD_LINKCTRL);
++	}
++
+ 	clk_bulk_disable_unprepare(phy_drd->drv_data->n_clks, phy_drd->clks);
+ 
+ 	return 0;
