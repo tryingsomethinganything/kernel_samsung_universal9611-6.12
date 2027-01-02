@@ -576,6 +576,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v66 restore pd_mfc always-on and USB PHY Q-channel exit fix patch
+        run: |
+          if [ -f los24_612_v66_pd_mfc_and_usb_qact_fix.patch ]; then
+            git apply --check los24_612_v66_pd_mfc_and_usb_qact_fix.patch
+            git apply los24_612_v66_pd_mfc_and_usb_qact_fix.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v66_pd_mfc_and_usb_qact_fix.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
