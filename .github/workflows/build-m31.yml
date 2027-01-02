@@ -510,6 +510,17 @@ jobs:
             exit 1
           fi
 
+      - name: Apply v58 pm_wrsti (gpg0-7 CONPDN) and pinctrl/PAD_RETENTION audit patch
+        run: |
+          if [ -f los24_612_v58_wrsti_and_pinctrl_pmu_audit.patch ]; then
+            git apply --check los24_612_v58_wrsti_and_pinctrl_pmu_audit.patch
+            git apply los24_612_v58_wrsti_and_pinctrl_pmu_audit.patch
+            git diff --stat
+          else
+            echo "ERROR: los24_612_v58_wrsti_and_pinctrl_pmu_audit.patch not found in repo root"
+            exit 1
+          fi
+
       - name: Build M31 kernel (AnyKernel3 zip)
         working-directory: kernel-6.12
         env:
