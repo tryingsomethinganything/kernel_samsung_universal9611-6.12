@@ -1,0 +1,65 @@
+--- a/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
++++ b/kernel-6.12/drivers/soc/samsung/exynos9610-pm.c
+@@ -75,6 +75,11 @@
+ static bool deep_usb_on;
+ static bool deep_skip_cseq_in_enter;
+ static bool deep_skip_cmif_in_enter;
++static bool deep_aud_on;
++static bool deep_keep_mfc_vipx;
++static bool deep_keep_all_pd;
++static bool deep_skip_clkstop_pd;
++static bool deep_skip_ppmu_ace;
+ static bool deep_cpu_off_affl1;
+ static bool deep_pre_cpu_off;
+ static bool deep_cl0_seq_off;
+@@ -891,7 +896,38 @@
+ 					exynos9610_pm_write(&u);
+ 					break;
+ 				}
++				if ((READ_ONCE(deep_aud_on) ||
++				     READ_ONCE(deep_keep_all_pd)) &&
++				    s->offset == 0x1400U) {
++					struct exynos9610_pm_seq u = *s;
++
++					u.value = 0xfU;
++					exynos9610_pm_write(&u);
++					break;
++				}
++				if (READ_ONCE(deep_aud_on) &&
++				    s->offset == 0x0240U &&
++				    (s->mask & BIT(16)) &&
++				    !(s->value & BIT(16)))
++					break;
++				if ((READ_ONCE(deep_keep_all_pd) &&
++				     s->offset >= 0x1404U && s->offset <= 0x141cU) ||
++				    (READ_ONCE(deep_keep_mfc_vipx) &&
++				     (s->offset == 0x1414U || s->offset == 0x141cU))) {
++					struct exynos9610_pm_seq u = *s;
++
++					u.value = 0xfU;
++					exynos9610_pm_write(&u);
++					break;
++				}
++				if (READ_ONCE(deep_skip_clkstop_pd) &&
++				    s->offset >= 0x1480U && s->offset <= 0x149cU)
++					break;
+ 			}
++			if (s->base_pa == 0x120f0000U && track_step &&
++			    (READ_ONCE(deep_aud_on) || READ_ONCE(deep_skip_ppmu_ace)) &&
++			    (s->offset == 0x31ccU || s->offset == 0x31d0U))
++				break;
+ 			exynos9610_pm_write(s);
+ 			break;
+ 		default:
+@@ -1807,6 +1836,11 @@
+ module_param(deep_usb_on, bool, 0644);
+ module_param(deep_skip_cseq_in_enter, bool, 0644);
+ module_param(deep_skip_cmif_in_enter, bool, 0644);
++module_param(deep_aud_on, bool, 0644);
++module_param(deep_keep_mfc_vipx, bool, 0644);
++module_param(deep_keep_all_pd, bool, 0644);
++module_param(deep_skip_clkstop_pd, bool, 0644);
++module_param(deep_skip_ppmu_ace, bool, 0644);
+ module_param(deep_clear_cpu0_cfg, bool, 0644);
+ static int exynos9610_pm_set_affl1(const char *val,
+ 				   const struct kernel_param *kp)
