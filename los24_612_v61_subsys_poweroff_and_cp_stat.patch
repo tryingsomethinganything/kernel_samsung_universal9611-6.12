@@ -1,0 +1,218 @@
+--- a/kernel-6.12/drivers/staging/nanohub/chub.c
++++ b/kernel-6.12/drivers/staging/nanohub/chub.c
+@@ -1685,9 +1685,35 @@
+ 	return ret < 0 ? ret : count;
+ }
+ 
++static ssize_t chub_poweroff(struct device *dev,
++				struct device_attribute *attr,
++				const char *buf, size_t count)
++{
++	struct contexthub_ipc_info *ipc = dev_get_drvdata(dev);
++	unsigned int val = 0;
++	int prev, ret = 0;
++
++	if (kstrtouint(buf, 0, &val) || !val)
++		return count;
++	atomic_set(&ipc->chub_shutdown, 1);
++	prev = atomic_xchg(&ipc->chub_status, CHUB_ST_NO_POWER);
++	if (prev != CHUB_ST_NO_POWER) {
++		disable_irq_nosync(ipc->irq_mailbox);
++#if IS_ENABLED(CONFIG_SENSORS_SSP)
++		if (g_ssp_ops && g_ssp_ops->suspend && ipc->ssp_data)
++			g_ssp_ops->suspend(ipc->ssp_data);
++#endif
++		ret = pmucal_shub_reset_assert();
++	}
++	pr_info("chub-v61: poweroff prev=%d status=%d ret=%d\n",
++		prev, atomic_read(&ipc->chub_status), ret);
++	return ret < 0 ? ret : count;
++}
++
+ static struct device_attribute attributes[] = {
+ 	__ATTR(poweron, 0220, NULL, chub_poweron),
+ 	__ATTR(reset, 0220, NULL, chub_reset),
++	__ATTR(poweroff, 0200, NULL, chub_poweroff),
+ };
+ 
+ #ifdef CONFIG_EXYNOS_ITMON
+--- a/kernel-6.12/drivers/misc/modem_v1/modem_main.c
++++ b/kernel-6.12/drivers/misc/modem_v1/modem_main.c
+@@ -53,6 +53,7 @@
+ #include "modem_variation.h"
+ #include "modem_utils.h"
+ #include "uart_switch.h"
++#include "soc/samsung/exynos-pmu.h"
+ 
+ #define FMT_WAKE_TIME   (HZ/2)
+ #define RAW_WAKE_TIME   (HZ*6)
+@@ -730,12 +731,55 @@
+ 	return sprintf(buf, "%s\n", cp_state_str(mc->phone_state));
+ }
+ 
++static bool v61_cp_off;
++
++static ssize_t cp_poweroff_store(struct device *dev,
++		struct device_attribute *attr, const char *buf, size_t count)
++{
++	struct modem_ctl *mc = dev_get_drvdata(dev);
++	unsigned int val = 0;
++	int st, ret = 0;
++
++	if (kstrtouint(buf, 0, &val) || !val)
++		return count;
++	st = cal_cp_status();
++	if (!v61_cp_off) {
++		v61_cp_off = true;
++		mc->phone_state = STATE_OFFLINE;
++		ret = cal_cp_reset_assert();
++	}
++	pr_info("modem-v61: cp_poweroff st_before=%d st_after=%d ret=%d\n",
++		st, cal_cp_status(), ret);
++	return ret < 0 ? ret : count;
++}
++
++static ssize_t cp_pmu_stat_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	unsigned int ns = 0, s_reg = 0, rst = 0, shreq = 0, cseq = 0;
++	int rns, rs, rrst, rsh, rcseq;
++
++	rns = exynos_pmu_read(0x0030, &ns);
++	rs = exynos_pmu_read(0x0034, &s_reg);
++	rrst = exynos_pmu_read(0x0504, &rst);
++	rsh = exynos_pmu_read(0x8004, &shreq);
++	rcseq = exynos_pmu_read(0x0284, &cseq);
++	return scnprintf(buf, PAGE_SIZE,
++		"off=%d cal=%d ns=%08x(%d) s=%08x(%d) rst=%08x(%d) shreq=%08x(%d) cseq=%08x(%d)\n",
++		v61_cp_off, cal_cp_status(),
++		ns, rns, s_reg, rs, rst, rrst, shreq, rsh, cseq, rcseq);
++}
++
+ static DEVICE_ATTR_WO(do_cp_crash);
+ static DEVICE_ATTR_RO(modem_state);
++static DEVICE_ATTR_WO(cp_poweroff);
++static DEVICE_ATTR_RO(cp_pmu_stat);
+ 
+ static struct attribute *modem_attrs[] = {
+ 	&dev_attr_do_cp_crash.attr,
+ 	&dev_attr_modem_state.attr,
++	&dev_attr_cp_poweroff.attr,
++	&dev_attr_cp_pmu_stat.attr,
+ 	NULL,
+ };
+ ATTRIBUTE_GROUPS(modem);
+@@ -893,6 +937,9 @@
+ static int modem_suspend(struct device *pdev)
+ {
+ 	struct modem_ctl *mc = dev_get_drvdata(pdev);
++
++	if (v61_cp_off)
++		return 0;
+ #ifdef CONFIG_LINK_DEVICE_SHMEM
+ 	struct modem_mbox *mbox = mc->mdm_data->mbx;
+ 	struct utc_time t;
+@@ -934,6 +981,9 @@
+ static int modem_resume(struct device *pdev)
+ {
+ 	struct modem_ctl *mc = dev_get_drvdata(pdev);
++
++	if (v61_cp_off)
++		return 0;
+ #ifdef CONFIG_LINK_DEVICE_SHMEM
+ 	struct modem_mbox *mbox = mc->mdm_data->mbx;
+ 	struct utc_time t;
+--- a/kernel-6.12/drivers/misc/gnss_if/gnss_main.c
++++ b/kernel-6.12/drivers/misc/gnss_if/gnss_main.c
+@@ -43,6 +43,7 @@
+ #include <linux/mcu_ipc.h>
+ 
+ #include "gnss_prj.h"
++#include "soc/samsung/exynos-pmu.h"
+ 
+ static struct gnss_ctl *create_ctl_device(struct platform_device *pdev)
+ {
+@@ -454,6 +455,55 @@
+ 	return -ENOMEM;
+ }
+ 
++static bool v61_gnss_off;
++
++static ssize_t gnss_poweroff_store(struct device *dev,
++		struct device_attribute *attr, const char *buf, size_t count)
++{
++	struct gnss_ctl *gc = dev_get_drvdata(dev);
++	unsigned int val = 0;
++	int st, ret = 0;
++
++	if (kstrtouint(buf, 0, &val) || !val)
++		return count;
++	st = cal_gnss_status();
++	if (!v61_gnss_off) {
++		v61_gnss_off = true;
++		gc->gnss_state = STATE_OFFLINE;
++		ret = cal_gnss_reset_assert();
++	}
++	pr_info("gnss-v61: gnss_poweroff st_before=%d st_after=%d ret=%d\n",
++		st, cal_gnss_status(), ret);
++	return ret < 0 ? ret : count;
++}
++
++static ssize_t gnss_pmu_stat_show(struct device *dev,
++		struct device_attribute *attr, char *buf)
++{
++	unsigned int ns = 0, cseq = 0, rst = 0, shreq = 0, cbus = 0;
++	int rns, rcseq, rrst, rsh, rcb;
++
++	rns = exynos_pmu_read(0x0040, &ns);
++	rcseq = exynos_pmu_read(0x02c4, &cseq);
++	rrst = exynos_pmu_read(0x0504, &rst);
++	rsh = exynos_pmu_read(0x800c, &shreq);
++	rcb = exynos_pmu_read(0x3a24, &cbus);
++	return scnprintf(buf, PAGE_SIZE,
++		"off=%d cal=%d ns=%08x(%d) cseq=%08x(%d) rst=%08x(%d) shreq=%08x(%d) cbus=%08x(%d)\n",
++		v61_gnss_off, cal_gnss_status(),
++		ns, rns, cseq, rcseq, rst, rrst, shreq, rsh, cbus, rcb);
++}
++
++static DEVICE_ATTR_WO(gnss_poweroff);
++static DEVICE_ATTR_RO(gnss_pmu_stat);
++
++static struct attribute *gnss_attrs[] = {
++	&dev_attr_gnss_poweroff.attr,
++	&dev_attr_gnss_pmu_stat.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(gnss);
++
+ static void gnss_shutdown(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+@@ -467,6 +517,9 @@
+ static int gnss_suspend(struct device *pdev)
+ {
+ 	struct gnss_ctl *gc = dev_get_drvdata(pdev);
++
++	if (v61_gnss_off)
++		return 0;
+ 
+ 	/* Matt - Implement Suspend */
+ 	if (gc->ops.suspend_gnss_ctrl != NULL) {
+@@ -480,6 +533,9 @@
+ static int gnss_resume(struct device *pdev)
+ {
+ 	struct gnss_ctl *gc = dev_get_drvdata(pdev);
++
++	if (v61_gnss_off)
++		return 0;
+ 
+ 	/* Matt - Implement Resume */
+ 	if (gc->ops.resume_gnss_ctrl != NULL) {
+@@ -506,6 +562,7 @@
+ 		.name = "gif_exynos",
+ 		.owner = THIS_MODULE,
+ 		.pm = &gnss_pm_ops,
++		.dev_groups = gnss_groups,
+ #ifdef CONFIG_OF
+ 		.of_match_table = of_match_ptr(sec_gnss_match),
+ #endif
